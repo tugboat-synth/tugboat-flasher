@@ -1,0 +1,463 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Tugboat Flasher: automatic tests, backups and installs for a real M-VAVE FM-1, on m-bootloader and M-Flasher.
+  tugboat-flasher find                          what is connected (sends nothing)
+  tugboat-flasher session start [--write]       USB access for a while: macOS asks for your password once
+  tugboat-flasher session status | stop
+  tugboat-flasher backup DIR                    the whole flash
+  tugboat-flasher read-ram ADDRESS LENGTH OUT.bin
+                                                the chip's memory, as the last program left it (download mode clears some)
+  tugboat-flasher check-boot FILE --reference RELEASE.boot
+                                                a bootloader file, without an FM-1
+  tugboat-flasher test-ram --stage FILE --backup FILE
+                                                run the bootloader's code from RAM, compare the whole flash; writes nothing
+  tugboat-flasher test-firmware [--seconds N] [--stress]
+                                                the running Tugboat: every value, then a tune (--stress: random chords as
+                                                fast as they go, not nice to hear), still alive; saves nothing
+  tugboat-flasher download-mode                 a running FM-1 into download mode
+  tugboat-flasher compose PACKAGE.fwsc --backup FILE [--unit-data OLDER | --keep-data] OUT.bin
+                                                the flash as a clean install leaves it: the backup's boot area and key, the
+                                                package's firmware, M-VAVE's data of this unit from an older backup, else blank
+  tugboat-flasher install-image OUT.bin --backup FILE [--write]
+                                                write a composed image (or a backup), compare every byte, start it
+  tugboat-flasher install-boot FILE --reference RELEASE.boot --backup FILE [--write]
+                                                all checks, then what would change; with --write, installs it and checks it
+Only install-boot and install-image with --write write the flash, and only in a session started with --write."""
+import argparse
+import hashlib
+import json
+import random
+import re
+import subprocess
+import sys
+import time
+import zlib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from tugflash import mboot, session  # noqa: E402
+from tugflash.package import crc16, enc, flash_bin  # noqa: E402
+
+BOOT_AREA, UNIT, KEY = 0x4000, (0xE8000, 0xEA000), 0xFF000
+PROGRAM_END = 0x93000                      # Tugboat's layout from 26.1-beta4 (fm1_flash_map.h)
+BOOT_MAX, BOOT_LOAD, S0 = 16112, 0x01C02000, 16
+
+
+class Report:
+    def __init__(self):
+        self.rows = []
+
+    def check(self, name, ok, detail=""):
+        self.rows.append((name, bool(ok), str(detail)))
+        print(f"  {'ok  ' if ok else 'FAIL'}  {name}" + (f"  ({detail})" if detail != "" else ""), flush=True)
+        return bool(ok)
+
+    def done(self):
+        bad = sum(not ok for _, ok, _ in self.rows)
+        print(f"{len(self.rows)} checks, {bad} failed")
+        return 1 if bad or not self.rows else 0
+
+
+def installed_boot(image):
+    """The boot file in a flash image, as it was before its installation."""
+    rec = enc(image[0x20:0x40])
+    at = int.from_bytes(rec[4:8], "little")
+    if not rec[16:].startswith(b"uboot.boot\0") or not 0x40 <= at < BOOT_AREA:
+        return b""
+    head = enc(image[at:at + 16])
+    size = int.from_bytes(head[2:4], "little")
+    return head + enc(image[at + 16:at + 16 + size])
+
+
+def boot_version(boot):
+    return boot[S0 + 0x50:S0 + 0x70].split(b"\0")[0].decode("ascii", "replace")
+
+
+def usb_download_mode():
+    """Is a chip in download mode on USB?"""
+    out = subprocess.run(["ioreg", "-p", "IOUSB", "-w0"], capture_output=True, text=True).stdout
+    return "WL80UBOOT" in out or "WL82UBOOT" in out
+
+
+def wait_for(test, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if test():
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def check_boot(rep, new, ref, stage0):
+    """A boot file against a release that ran on hardware: whole, small enough, and its first stage (power-on, clocks, the
+    REC key, all before our code) the release's but for the version text."""
+    size, load = int.from_bytes(new[2:4], "little"), int.from_bytes(new[4:8], "little")
+    rep.check("size of the payload as its header says", size == len(new) - 16, f"{size} of {BOOT_MAX} B")
+    rep.check("fits the boot area", size <= BOOT_MAX)
+    rep.check("loads where the release does", new[:2] == ref[:2] and new[4:12] == ref[4:12], hex(load))
+    rep.check("checksum of the payload", int.from_bytes(new[12:14], "little") == crc16(new[16:]))
+    rep.check("checksum of the header", int.from_bytes(new[14:16], "little") == crc16(new[:14]))
+    diff = [i for i in range(stage0) if new[S0 + i] != ref[S0 + i]]
+    text = range(0x50, 0x70)
+    rep.check("first stage: the release's code", all(i in text for i in diff),
+              f"{stage0} B, {len(diff)} differ, all in the version text" if diff else "the same")
+
+
+def test_reads(rep, dev, image, unit=None, reads=2048, seed=1):
+    """The protocol and the whole flash against a backup of it."""
+    rep.check("identity", dev.identity().startswith("ota-FM-1_"), dev.identity())
+    info = dev.get_info()
+    rep.check("answers as m-bootloader", info.kind in (1, 2), f"{info.version}, {'RAM stage' if info.kind == 2 else 'bootloader'}")
+    rep.check("flash size", info.capacity == len(image), info.capacity)
+    if unit:
+        same = info.unit_id == unit["unit id"].lower() and info.chip_key == int(unit["chip key"], 16)
+        if not rep.check("the unit the backup is of", same):
+            return
+    whole = dev.crc(0, len(image)) == zlib.crc32(image)
+    rep.check("the whole flash is the backup's", whole)
+    if not whole:
+        off = [i for i in range(0, len(image), 4096) if dev.crc(i, 4096) != zlib.crc32(image[i:i + 4096])]
+        print("        sectors that differ: " + " ".join(f"{i:05X}" for i in off))
+    rnd, bad, slow, t0 = random.Random(seed), 0, 0.0, time.monotonic()
+    for _ in range(reads):
+        n = rnd.randint(1, 512)
+        at = rnd.randrange(len(image) - n + 1)
+        t = time.monotonic()
+        bad += dev.read(at, n) != image[at:at + n]
+        slow = max(slow, time.monotonic() - t)
+    rep.check(f"{reads} reads as the backup has them", not bad, f"{bad} wrong, slowest {slow * 1000:.0f} ms, {time.monotonic() - t0:.0f} s")
+    for name, at, n in (("past the end", len(image) - 4, 8), ("of nothing", 0, 0), ("too long", 0, 513)):
+        try:
+            dev.read(at, n)
+            rep.check(f"a read {name} is refused", False)
+        except mboot.Refused:
+            rep.check(f"a read {name} is refused", True)
+        except TimeoutError as e:
+            rep.check(f"a read {name} is refused", False, e)
+    rep.check("the flash is unchanged after all this", dev.crc(0, len(image)) == zlib.crc32(image))
+
+
+def cmd_find(_args):
+    from tugflash.midi import Midi
+    print("download mode on USB:", "yes" if usb_download_mode() else "no")
+    print("MIDI:", ", ".join(p[0] for p in Midi().ports()) or "none")
+    return 0
+
+
+def cmd_check_boot(args):
+    rep = Report()
+    check_boot(rep, args.file.read_bytes(), args.reference.read_bytes(), args.stage0)
+    return rep.done()
+
+
+def load_backup(path):
+    image, side = path.read_bytes(), json.loads(path.with_suffix(".json").read_text())
+    if len(image) != 0x100000 or hashlib.sha256(image).hexdigest() != side["sha256"]:
+        raise SystemExit("the backup is damaged: not its .json's checksum")
+    return image, side
+
+
+def show(r):
+    print("    | " + "\n    | ".join(x for x in r["out"].strip().splitlines() if not re.fullmatch(r"\s*\d+%", x)))
+    return r
+
+
+def full_backup():
+    """(image, its .json) as M-Flasher reads them now."""
+    r = session.ask("backup")
+    image = [b for n, b in r["files"].items() if n.endswith(".bin")]
+    side = [b for n, b in r["files"].items() if n.endswith(".json")]
+    if r["rc"] or len(image) != 1 or len(side) != 1:
+        show(r)
+        raise SystemExit("no backup")
+    return image[0], side[0]
+
+
+def cmd_session(args):
+    if args.what == "start":
+        session.start(args.write, args.minutes * 60)
+    if args.what == "stop":
+        print(session.ask("stop", seconds=5)["out"])
+        return 0
+    print({None: "no session", "read": "session: reading only", "write": "session: may write the flash"}[session.state()])
+    return 0
+
+
+def cmd_backup(args):
+    image, side = full_backup()
+    info = json.loads(side)
+    out = args.dir / f"fm1-{info['saved']}.bin"
+    with open(out, "xb") as f:
+        f.write(image)
+    with open(out.with_suffix(".json"), "xb") as f:
+        f.write(side)
+    load_backup(out)
+    print(f"{out}: {info['bootloader']}, {info['firmware']}")
+    return 0
+
+
+def is_fm1(name):
+    """macOS may show the name of an earlier firmware."""
+    return any(w in name.lower() for w in ("fm-1", "tugboat", "felucca", "clipper", "sloop")) and "update" not in name.lower()
+
+
+def cmd_read_ram(args):
+    r = session.ask("read-ram", (Path(__file__).resolve().parent / "ram/reader.bin").read_bytes(), at=args.address, length=args.length)
+    got = r["files"].get("ram.bin", b"")
+    if r["rc"] or len(got) != args.length:
+        show(r)
+        return 1
+    args.out.write_bytes(got)
+    print(f"{args.out}: {len(got)} bytes")
+    return 0
+
+
+def cmd_download_mode(_args):
+    from tugflash.midi import Midi
+    if not usb_download_mode():
+        port = Midi().wait(is_fm1, 3)
+        if not port:
+            raise SystemExit("no FM-1 on USB MIDI")
+        port.send(mboot.DOWNLOAD)
+    ok = wait_for(usb_download_mode, 20)
+    print("download mode" if ok else "it did not go to download mode: hold REC while switching it on")
+    return 0 if ok else 1
+
+
+def save(path, image, side):
+    with open(path, "xb") as f:
+        f.write(image)
+    path.with_suffix(".json").write_text(json.dumps({**side, "sha256": hashlib.sha256(image).hexdigest()}, indent=2) + "\n")
+
+
+def cmd_compose(args):
+    (image, side), (name, flash) = load_backup(args.backup), flash_bin(args.package.read_bytes())
+    if not name.startswith("FM-1_") or len(flash) > UNIT[0] or len(flash) % 4096:
+        raise SystemExit(f"not a firmware for the FM-1: {name}, {len(flash)} bytes")
+    out = bytearray(b"\xff" * len(image))
+    out[:len(flash)] = flash
+    out[:BOOT_AREA], out[KEY:] = image[:BOOT_AREA], image[KEY:]
+    if args.keep_data:                         # Tugboat over Tugboat: the program only, everything saved stays
+        if image[PROGRAM_END:PROGRAM_END + 5] != flash[PROGRAM_END:PROGRAM_END + 5] or image[PROGRAM_END:PROGRAM_END + 4] != b"TUGL":
+            raise SystemExit("--keep-data: the FM-1 does not hold a Tugboat with the same flash layout")
+        out[PROGRAM_END:] = image[PROGRAM_END:]
+    if args.unit_data:
+        old, old_side = load_backup(args.unit_data)
+        if old_side["unit id"] != side["unit id"]:
+            raise SystemExit("the older backup is of another FM-1")
+        out[slice(*UNIT)] = old[slice(*UNIT)]
+    save(args.out, bytes(out), {**side, "firmware": name, "tool": "tugboat-flasher"})
+    print(f"{args.out}: {name}, {sum(out[i:i + 4096] != image[i:i + 4096] for i in range(0, len(out), 4096))} of 256 sectors change")
+    return 0
+
+
+def cmd_install_image(args):
+    from tugflash.midi import Midi
+    rep, (new, _), (image, _side) = Report(), load_backup(args.image), load_backup(args.backup)
+    if args.write and session.state() != "write":
+        raise SystemExit("this session may not write: tugboat-flasher session start --write")
+    now, _side = full_backup()
+    rep.check("the backup is what the FM-1 holds now", now == image)
+    rep.check("the boot area and the key stay", new[:BOOT_AREA] == now[:BOOT_AREA] and new[KEY:] == now[KEY:])
+    if any(not ok for _, ok, _ in rep.rows) or not args.write:
+        print("Nothing was written.")
+        return rep.done()
+    r = show(session.ask("restore", args.image.read_bytes(), args.image.with_suffix(".json").read_bytes()))
+    rep.check("written", r["rc"] == 0, r["rc"])
+    now, _side = full_backup()
+    off = [i for i in range(0, len(new), 4096) if now[i:i + 4096] != new[i:i + 4096]]
+    if not rep.check("every byte is as it should be", not off, " ".join(f"{i:05X}" for i in off[:8])):
+        print("Do not switch the FM-1 off; write it again.")
+        return rep.done()
+    show(session.ask("restart"))
+    port = Midi().wait(lambda n: True, 40)
+    rep.check("the firmware starts", port is not None, port.name if port else "")
+    return rep.done()
+
+
+def cmd_install_boot(args):
+    from tugflash.midi import Midi
+    rep, new, (image, _) = Report(), args.file.read_bytes(), load_backup(args.backup)
+    check_boot(rep, new, args.reference.read_bytes(), args.stage0)
+    if args.write and session.state() != "write":
+        raise SystemExit("this session may not write: tugboat-flasher session start --write")
+    now, _side = full_backup()
+    rep.check("the backup is what the FM-1 holds now", now == image)
+    plan = show(session.ask("plan-bootloader", new))
+    rep.check("M-Flasher takes the file", "0x00000" in plan["out"] or "boot" in plan["out"].lower())
+    if any(not ok for _, ok, _ in rep.rows) or not args.write:
+        print("Nothing was written.")
+        return rep.done()
+    r = show(session.ask("bootloader", new))
+    rep.check("installed", r["rc"] == 0, r["rc"])
+    now, side = full_backup()
+    rep.check("the bootloader is in place", installed_boot(now) == new, boot_version(new))
+    if not rep.check("nothing else changed", now[BOOT_AREA:] == image[BOOT_AREA:]) or r["rc"]:
+        print("DO NOT switch the FM-1 off. Restore the boot area from the backup first.")
+        return rep.done()
+    print("       ", json.loads(side)["bootloader"])
+    show(session.ask("restart"))
+    rep.check("the firmware starts", Midi().wait(lambda n: True, 40) is not None)
+    return rep.done()
+
+
+def cmd_ram(args):
+    from tugflash.midi import Midi
+    rep, (image, side) = Report(), load_backup(args.backup)
+    midi = Midi()
+    # (macOS may keep an older name of the port, "Felucca Update": what it is, it says itself)
+    is_stage = lambda n: "update" in n.lower()  # noqa: E731
+    if args.attach:
+        print("Testing what runs already.")
+    else:
+        if not usb_download_mode():
+            raise SystemExit("no FM-1 in download mode: hold REC while switching it on")
+        if any(is_stage(p[0]) for p in midi.ports()):
+            raise SystemExit("an Update port is there already (--attach tests it)")
+        print("Starting it from RAM; no flash is written.", flush=True)
+        r = show(session.ask("run-ram", args.stage.read_bytes()))
+        if not rep.check("M-Flasher started it", r["rc"] == 0, r["rc"]):
+            return rep.done()
+    port = midi.wait(is_stage, 15)
+    if not rep.check("it is on USB MIDI", port is not None, port.name if port else ""):
+        return rep.done()
+    test_reads(rep, mboot.Mboot(port), image, side, args.reads)
+    port.send(mboot.DOWNLOAD)
+    rep.check("back to download mode when asked", wait_for(lambda: not midi.ports() or not any(is_stage(p[0]) for p in midi.ports()), 5)
+              and wait_for(usb_download_mode, 15))
+    return rep.done()
+
+
+def ed(cmd, *args):
+    return bytes([0xF0, 0x7D, 0x46, 0x4C, cmd, *args, 0xF7])
+
+
+def ed_ask(port, cmd, *args, seconds=2.0):
+    port.drain()
+    port.send(ed(cmd, *args))
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        m = port.recv(end - time.monotonic())
+        if m and m[:5] == ed(cmd)[:5]:
+            return m[5:-1]
+    return None
+
+
+def changed(port, a, b, params, globs):
+    """which values differ in two dumps (engine, preset, then two bytes a value), e.g. a knob turned meanwhile"""
+    if not a or not b or len(a) != len(b):
+        return "no whole answer"
+    out = [f"{n} {a[i]} > {b[i]}" for i, n in enumerate(("engine", "preset")) if a[i] != b[i]]
+    for k in range(params + globs):
+        x, y = a[2 + 2 * k:4 + 2 * k], b[2 + 2 * k:4 + 2 * k]
+        if x != y:
+            s, i = (0, k) if k < params else (1, k - params)
+            d = ed_ask(port, 5, s, i) or b""
+            words = "".join(chr(c) if 32 <= c < 127 else " " for c in d[2:]).split()
+            out.append(f"{'sound' if s == 0 else 'global'} {i} ({' '.join(words)[-24:]}) {x.hex()} > {y.hex()}")
+    return ", ".join(out[:6])
+
+
+def cmd_firmware(args):
+    from tugflash import tune
+    from tugflash.midi import Midi
+    rep = Report()
+    port = Midi().wait((lambda n: args.port.lower() in n.lower()) if args.port else is_fm1, 5)                   # (what it is, INFO says)
+    if not port:
+        raise SystemExit("no Tugboat on USB MIDI")
+    info = ed_ask(port, 1)
+    if not rep.check("INFO", info is not None):
+        return rep.done()
+    end = info.index(0)
+    engines, params, globs = info[end + 1:end + 4]
+    print(f"        {info[:end].decode('ascii')}: {engines} engines, {params} + {globs} values")
+    bad = [(s, i) for s, n in ((0, params), (1, globs)) for i in range(n)
+           if (ed_ask(port, 5, s, i) or b"??")[:2] != bytes([s, i])]
+    rep.check("every value describes itself", not bad, bad[:8] or "")
+    before = ed_ask(port, 4)
+    rnd, end, notes = random.Random(1), time.monotonic() + args.seconds, 0
+    try:
+        if not args.stress:
+            notes = tune.play(port.send, args.seconds, time.monotonic, time.sleep)
+        while args.stress and time.monotonic() < end:
+            chord = rnd.sample(range(36, 97), 8)
+            for n in chord:
+                port.send(bytes([0x90, n, rnd.randint(1, 127)]))
+            time.sleep(rnd.choice((0.01, 0.05, 0.2)))
+            for n in chord:
+                port.send(bytes([0x80, n, 0]))
+            notes += 8
+    finally:
+        port.send(bytes([0xB0, 123, 0]))
+    lat = []
+    for _ in range(200):
+        t = time.monotonic()
+        if ed_ask(port, 25) is None:
+            break
+        lat.append(time.monotonic() - t)
+    rep.check("answers after the notes", len(lat) == 200, f"{notes} notes, slowest answer {max(lat, default=0) * 1000:.0f} ms")
+    after = ed_ask(port, 4)
+    rep.check("the sound is as before", after == before and before is not None, changed(port, before, after, params, globs))
+    return rep.done()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("find").set_defaults(run=cmd_find)
+    c = sub.add_parser("check-boot")
+    c.add_argument("file", type=Path)
+    c.add_argument("--reference", type=Path, required=True)
+    c.add_argument("--stage0", type=lambda s: int(s, 0), default=2776, help="bytes of the first stage (build/fm1/size.json)")
+    c.set_defaults(run=cmd_check_boot)
+    c = sub.add_parser("session")
+    c.add_argument("what", choices=("start", "status", "stop"))
+    c.add_argument("--write", action="store_true", help="installs are allowed too")
+    c.add_argument("--minutes", type=int, default=30, help="ends by itself after this long unused")
+    c.set_defaults(run=cmd_session)
+    c = sub.add_parser("backup")
+    c.add_argument("dir", type=Path)
+    c.set_defaults(run=cmd_backup)
+    c = sub.add_parser("read-ram")
+    c.add_argument("address", type=lambda s: int(s, 0))
+    c.add_argument("length", type=lambda s: int(s, 0))
+    c.add_argument("out", type=Path)
+    c.set_defaults(run=cmd_read_ram)
+    sub.add_parser("download-mode").set_defaults(run=cmd_download_mode)
+    c = sub.add_parser("compose")
+    c.add_argument("package", type=Path)
+    c.add_argument("out", type=Path)
+    c.add_argument("--backup", type=Path, required=True)
+    c.add_argument("--unit-data", type=Path)
+    c.add_argument("--keep-data", action="store_true")
+    c.set_defaults(run=cmd_compose)
+    c = sub.add_parser("install-image")
+    c.add_argument("image", type=Path)
+    c.add_argument("--backup", type=Path, required=True)
+    c.add_argument("--write", action="store_true")
+    c.set_defaults(run=cmd_install_image)
+    c = sub.add_parser("install-boot")
+    c.add_argument("file", type=Path)
+    c.add_argument("--reference", type=Path, required=True)
+    c.add_argument("--backup", type=Path, required=True)
+    c.add_argument("--stage0", type=lambda s: int(s, 0), default=2776)
+    c.add_argument("--write", action="store_true")
+    c.set_defaults(run=cmd_install_boot)
+    c = sub.add_parser("test-ram")
+    how = c.add_mutually_exclusive_group(required=True)
+    how.add_argument("--stage", type=Path)
+    how.add_argument("--attach", action="store_true", help="it runs already: only test it")
+    c.add_argument("--backup", type=Path, required=True)
+    c.add_argument("--reads", type=int, default=2048)
+    c.set_defaults(run=cmd_ram)
+    c = sub.add_parser("test-firmware")
+    c.add_argument("--seconds", type=int, default=30)
+    c.add_argument("--stress", action="store_true")
+    c.add_argument("--port", help="part of the MIDI port's name, for Bluetooth beside USB")
+    c.set_defaults(run=cmd_firmware)
+    args = p.parse_args()
+    sys.exit(args.run(args))
+
+
+if __name__ == "__main__":
+    main()
