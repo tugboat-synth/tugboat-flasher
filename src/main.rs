@@ -1,4 +1,4 @@
-//! M-Flasher: back up, restore and reinstall the firmware of the M-VAVE FM-1
+//! Tugboat Flasher: back up, restore and reinstall the firmware of the M-VAVE FM-1
 //! and SMK-37 Pro / Elite through the chip's USB download mode, and install
 //! m-bootloader. Without arguments: the window; with arguments: the
 //! command line.
@@ -19,7 +19,6 @@ mod sectormap;
 #[cfg(test)]
 mod tests;
 mod ui;
-mod wordmark;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -27,6 +26,10 @@ fn main() {
     #[cfg(target_os = "macos")]
     if args.first().map(String::as_str) == Some(scsi::macos::USB_HELPER) {
         std::process::exit(scsi::macos::usb_helper());
+    }
+    #[cfg(target_os = "macos")]
+    if args.first().map(String::as_str) == Some(scsi::macos::session::USB_SESSION) {
+        std::process::exit(scsi::macos::session::keep(&args));
     }
     // Windows: the administrator helper the app starts to reach the unit
     #[cfg(windows)]
@@ -60,10 +63,10 @@ fn window_error(error: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
     let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
     let text = format!(
-        "Cannot open the window.\n\n{error}\n\nPress Ctrl+C to copy this message.\nThe command line works without a window. Run M-Flasher --help."
+        "Cannot open the window.\n\n{error}\n\nPress Ctrl+C to copy this message.\nThe command line works without a window. Run tugboat-flasher --help."
     );
     // SAFETY: both are valid NUL-terminated strings; no owner window
-    unsafe { MessageBoxW(std::ptr::null_mut(), wide(&text).as_ptr(), wide("M-Flasher").as_ptr(), MB_ICONERROR | MB_OK) };
+    unsafe { MessageBoxW(std::ptr::null_mut(), wide(&text).as_ptr(), wide("Tugboat Flasher").as_ptr(), MB_ICONERROR | MB_OK) };
 }
 
 /// Why the window cannot open on this Linux desktop, if it cannot: checked
@@ -72,12 +75,12 @@ fn window_error(error: &str) {
 fn linux_display_problem() -> Option<String> {
     let set = |v| std::env::var_os(v).is_some_and(|s| !s.is_empty());
     let sudo = if set("SUDO_USER") {
-        " sudo hides the desktop session: install the udev rule and run M-Flasher without sudo (see README.txt)."
+        " sudo hides the desktop session: install the udev rule and run Tugboat Flasher without sudo (see README.txt)."
     } else {
         ""
     };
     if !set("WAYLAND_DISPLAY") && !set("DISPLAY") {
-        return Some(format!("no desktop session (neither WAYLAND_DISPLAY nor DISPLAY is set).{sudo} The command line works without one: m-flasher --help"));
+        return Some(format!("no desktop session (neither WAYLAND_DISPLAY nor DISPLAY is set).{sudo} The command line works without one: tugboat-flasher --help"));
     }
     // X11 (no Wayland session): the keyboard library's X11 part, which a
     // Wayland desktop may not have installed

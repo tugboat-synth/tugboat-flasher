@@ -196,6 +196,22 @@ fn known_codes<'a>(text: &'a [u8], ids: &[Code<'a>]) -> (BTreeMap<&'a str, Code<
     (codes, single_release)
 }
 
+/// Tugboat's name and version, the end of a string in its program ("FELUCCA TUGBOAT 26.1").
+pub fn tugboat(text: &[u8]) -> Option<String> {
+    text.split(|&b| b == 0).find_map(|s| {
+        let v = std::str::from_utf8(&s[s.windows(8).rposition(|w| w == b"TUGBOAT ")? + 8..]).ok()?.to_ascii_lowercase();
+        let (number, beta) = v.split_once("-beta").unwrap_or((&v, "0"));
+        (version(number) && beta.parse::<u8>().is_ok()).then(|| format!("Tugboat {v}"))
+    })
+}
+
+#[test]
+fn tugboat_by_name() {
+    assert_eq!(tugboat(b"x\0FELUCCA TUGBOAT 26.1\0TUGBOAT 26.1\0").as_deref(), Some("Tugboat 26.1"));
+    assert_eq!(tugboat(b"\xffx\0\xfeFELUCCA TUGBOAT 26.1-BETA6\0").as_deref(), Some("Tugboat 26.1-beta6"));
+    assert_eq!(tugboat(b"TUGBOAT\0TUGBOAT 26.1-BETA\0TUGBOAT SEA\0"), None);
+}
+
 pub fn identify(text: &[u8], vm: Option<u32>) -> (String, Vec<String>) {
     // Collect only bounded printable strings ending at a NUL in app.bin.
     let words: Words = text

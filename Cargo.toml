@@ -1,17 +1,16 @@
 [package]
-name = "m-flasher"
-version = "0.13.0"
+name = "tugboat-flasher"
+version = "0.13.0-tug.1"
 edition = "2024"
-description = "Back up, restore and install firmware/bootloaders on the M-VAVE FM-1 and SMK-37 through the chip's USB download mode"
+description = "Back up, restore and install firmware on the M-VAVE FM-1 and SMK-37 over USB: Tugboat's fork of M-Flasher, with automation"
 license = "MIT"
 build = "build.rs"
 
 [dependencies]
 rfd = "0.18"
 sha2 = "0.11"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 skrifa = "0.50"
-lyon_tessellation = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 # Linux, macOS: OpenGL (Linux falls back to Mesa's software renderer without a
 # GPU driver)

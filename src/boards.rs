@@ -224,7 +224,9 @@ impl Analysis {
                     self.bootloader = BootKind::Open;
                     // m-bootloader's versions are 1.0-<commit>; the earlier
                     // open bootloader's were bare commit hashes
-                    let name = if version.starts_with(|c: char| c.is_ascii_digit()) && version.contains('.') {
+                    let name = if version.ends_with("-tug") {
+                        "Tugboat bootloader"
+                    } else if version.starts_with(|c: char| c.is_ascii_digit()) && version.contains('.') {
                         "m-bootloader"
                     } else {
                         "earlier open bootloader"
@@ -254,6 +256,9 @@ impl Analysis {
         let text = app_read(flash, BOOT_AREA, app.addr as usize, app.len as usize, key);
         let vm = table.iter().find(|e| e.name == "VM").map(|e| e.addr);
         (self.firmware_text, self.firmware_models) = crate::firmware::identify(&text, vm);
+        if let Some(t) = crate::firmware::tugboat(&text) {
+            self.firmware_text = t;
+        }
     }
 
     pub fn model_text(&self) -> String {

@@ -64,6 +64,10 @@ fn not_a_unit(name: &str) -> bool {
 
 /// The units on USB MIDI, each by its first port.
 pub fn find_units() -> Vec<MidiUnit> {
+    // a pretend unit is alone: no command of its run may reach a real one
+    if crate::scsi::sim::file().is_some() {
+        return vec![];
+    }
     let all = sys::ports();
     let names: Vec<String> = all.iter().map(|(n, _)| n.clone()).collect();
     // Linux lists each sound card once, by its name: every card is a unit of its own
@@ -82,6 +86,9 @@ pub fn find_units() -> Vec<MidiUnit> {
 /// The MIDI output ports not taken for a unit, which the user may choose as
 /// one: a firmware that names its port otherwise.
 pub fn other_ports() -> Vec<MidiUnit> {
+    if crate::scsi::sim::file().is_some() {
+        return vec![];
+    }
     sys::ports()
         .into_iter()
         .filter(|(name, _)| !known(name) && !not_a_unit(name))
@@ -408,11 +415,11 @@ mod sys {
             ioctl(f, CLIENT_ID, &mut me).map_err(|e| failed("sequencer client", e))?;
             let mut info: ClientInfo = zeroed();
             info.client = me;
-            info.name[..9].copy_from_slice(b"M-Flasher");
+            info.name[..7].copy_from_slice(b"Tugboat");
             let _ = ioctl(f, SET_CLIENT_INFO, &mut info); // only a name for others to see
             let mut port: PortInfo = zeroed();
             port.addr = Addr { client: me as u8, port: 0 };
-            port.name[..9].copy_from_slice(b"M-Flasher");
+            port.name[..7].copy_from_slice(b"Tugboat");
             port.capability = CAP_READ | CAP_SUBS_READ;
             port.kind = TYPE_MIDI_GENERIC | TYPE_APPLICATION;
             ioctl(f, CREATE_PORT, &mut port).map_err(|e| failed("sequencer port", e))?;
@@ -481,7 +488,7 @@ mod sys {
     pub fn ports() -> Vec<(String, Port)> {
         LISTER.with_borrow_mut(|lister| {
             if lister.is_none() {
-                *lister = MidiOutput::new("M-Flasher").ok();
+                *lister = MidiOutput::new("Tugboat Flasher").ok();
             }
             let Some(out) = lister.as_ref() else { return vec![] };
             refresh();
@@ -490,7 +497,7 @@ mod sys {
     }
 
     pub fn send(p: &Port, msg: &[u8]) -> Result<(), String> {
-        let out = MidiOutput::new("M-Flasher").map_err(|e| e.to_string())?;
+        let out = MidiOutput::new("Tugboat Flasher").map_err(|e| e.to_string())?;
         let mut conn = out.connect(&p.0, "soft key").map_err(|e| e.to_string())?;
         conn.send(msg).map_err(|e| e.to_string())?;
         conn.close();

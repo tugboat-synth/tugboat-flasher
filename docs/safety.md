@@ -1,6 +1,6 @@
 # Safety
 
-What M-Flasher checks, so that a write cannot leave the unit worse off than a
+What Tugboat Flasher checks, so that a write cannot leave the unit worse off than a
 backup can repair.
 
 **Before writing**
@@ -26,10 +26,10 @@ backup can repair.
   warning.
 - Installing m-bootloader is refused if the unit's chip key is damaged: it is
   the one part of the boot configuration kept, and firmware installers need it.
-- Before the first write of a session, M-Flasher saves the original image and
+- Before the first write of a session, Tugboat Flasher saves the original image and
   metadata in the configured backup folder and syncs them to disk before
   erasing any sectors. This recovery copy is independent of manual saves.
-  Before reusing it, M-Flasher compares both files with the original pair it
+  Before reusing it, Tugboat Flasher compares both files with the original pair it
   keeps in memory. If either file is unavailable or changed, it must save
   the original pair again before it can proceed.
 - A backup to restore is checked against the SHA-256 saved with it (in its
@@ -50,6 +50,14 @@ backup can repair.
 - Everything written is checked: by the chip's CRC32 of it, or read back and
   compared. A mismatch is written once more; if it still differs, the app
   stops and says so.
+
+**Tugboat**
+
+- Its package is recognised by the mark of its flash layout. On a unit with the same layout only the program is written.
+- Over another firmware (or a Tugboat from before 26.1-beta4) its data areas are erased too, as what another firmware left
+  there would be read as Tugboat's; the plan warns when that erases anything. The unit's own calibration
+  (`0xE8000-0xE9FFF`), key and boot area stay.
+- A Tugboat with a layout this program does not know is refused.
 
 **What it cannot fix for you**
 

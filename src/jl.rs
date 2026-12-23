@@ -1,4 +1,4 @@
-//! JieLi UBOOT1.00 (mask ROM USB download mode) and M-Flasher's flash loader.
+//! JieLi UBOOT1.00 (mask ROM USB download mode) and Tugboat Flasher's flash loader.
 //!
 //! The ROM accepts memory writes and a jump. The tool writes the loader into
 //! RAM and starts it; the loader then answers the flash commands, plus an

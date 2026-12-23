@@ -1,25 +1,26 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""The flasher's own tests, on a pretend FM-1 and a pretend M-Flasher (no root, no USB)."""
+"""The bench's own tests, on a pretend FM-1 (no root, no USB). The installs run the built Tugboat Flasher on its
+simulated unit; without a build they are left out."""
 import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
 import random
 import sys
 import tempfile
-import threading
-import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
-from tugflash import helper, mboot, session  # noqa: E402
-from tugflash.sim import SimPort  # noqa: E402
+from tugbench import flasher, mboot  # noqa: E402
+from tugbench.sim import SimPort  # noqa: E402
 
-_l = importlib.machinery.SourceFileLoader("cli", str(Path(__file__).resolve().parent / "tugboat-flasher"))
+_l = importlib.machinery.SourceFileLoader("cli", str(Path(__file__).resolve().parent / "tugboat-bench"))
 cli = importlib.util.module_from_spec(importlib.util.spec_from_loader("cli", _l))
 _l.exec_module(cli)
 
@@ -34,7 +35,7 @@ def run(port, image=FLASH, unit=UNIT):
     return [n for n, ok, _ in rep.rows if not ok]
 
 
-class Flasher(unittest.TestCase):
+class Bench(unittest.TestCase):
     def test_good(self):
         self.assertEqual(run(SimPort(FLASH, unit_id=UNIT["unit id"])), [])
 
@@ -89,50 +90,69 @@ class Flasher(unittest.TestCase):
         self.assertEqual(cli.installed_boot(image), boot)
         self.assertEqual(cli.installed_boot(bytes(0x5000)), b"")
 
-    def session(self, write):
+
+BUILT = Path(__file__).resolve().parent.parent / "target/release/tugboat-flasher"
+
+
+@unittest.skipUnless(BUILT.is_file(), "no built Tugboat Flasher")
+class Installs(unittest.TestCase):
+    """A blank flash: enough for the whole way through the program and back."""
+    def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        fake = Path(tmp.name, "M-Flasher")
-        fake.write_text('#!/bin/sh\necho "args: $*"\nread a; echo "typed: $a"\n'
-                        '[ "$1" = backup ] && printf abc > "$2/x.bin"\n[ "$1" = run-ram ] && cat "$2"\nexit 0\n')
-        fake.chmod(0o755)
-        old, session.SOCKET = session.SOCKET, tmp.name + "/s"
-        self.addCleanup(setattr, session, "SOCKET", old)
-        t = threading.Thread(target=helper.serve, args=(fake, os.getuid(), session.SOCKET, 5, write, tmp.name))
-        t.start()
-        while not os.path.exists(session.SOCKET):
-            time.sleep(0.01)
-        time.sleep(0.05)
-        self.addCleanup(t.join)
+        self.tmp = Path(tmp.name)
+        self.unit = self.tmp / "unit.bin"
+        self.unit.write_bytes(b"\xff" * 0x100000)
+        env = mock.patch.dict(os.environ, TUGFLASHER_SIM=str(self.unit), TUGBOAT_FLASHER=str(BUILT))
+        env.start()
+        self.addCleanup(env.stop)
 
-    def test_session(self):
-        self.session(False)
-        self.assertEqual(os.stat(session.SOCKET).st_mode & 0o777, 0o600)
-        self.assertEqual(session.state(), "read")
-        self.assertEqual(session.ask("backup")["files"], {"x.bin": b"abc"})
-        self.assertIn("hello", session.ask("run-ram", b"hello")["out"])
-        self.assertIn("--read 0x01C7C000:256 ", session.ask("read-ram", b"x", at=0x1C7C000, length=256)["out"])
-        self.assertEqual(session.ask("read-ram", b"x", at="0;x", length=1)["rc"], 125)
-        self.assertIn("typed: no", session.ask("plan-bootloader", b"x")["out"])
-        for verb in ("bootloader", "restore"):
-            self.assertEqual(session.ask(verb, b"x")["rc"], 126)
-        for verb in ("firmware", "sh", "", None, ["info"]):
-            r = session.ask(verb) if not isinstance(verb, list) else {"rc": 125}
-            self.assertEqual(r["rc"], 125)
-        self.assertEqual(session.ask("info", b"x")["rc"], 125)
-        self.assertEqual(session.ask("stop")["out"], "stopped")
-        time.sleep(0.1)
-        self.assertIsNone(session.state())
+    def backup(self):
+        image, side = flasher.full_backup()
+        out = self.tmp / "backup.bin"
+        cli.save(out, image, json.loads(side))
+        return out
 
-    def test_session_write(self):
-        self.session(True)
-        self.assertIn("--yes", session.ask("bootloader", b"x")["out"])
-        self.assertEqual(session.ask("stop")["rc"], 0)
+    def test_find_and_backup(self):
+        self.assertTrue(flasher.download_mode())
+        image, side = flasher.full_backup()
+        self.assertEqual(image, self.unit.read_bytes())
+        self.assertEqual(json.loads(side)["chip key"].lower(), "0x980f")
+
+    def install(self, change, write):
+        old = self.backup()
+        new = bytearray(old.read_bytes())
+        change(new)
+        cli.save(self.tmp / "new.bin", bytes(new), json.loads(old.with_suffix(".json").read_text()))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch("tugbench.midi.Midi") as midi:
+            midi.return_value.wait.return_value = mock.Mock()
+            midi.return_value.wait.return_value.name = "FM-1"
+            rc = cli.cmd_install_image(mock.Mock(image=self.tmp / "new.bin", backup=old, write=write))
+        return rc, bytes(new), out.getvalue()
+
+    def test_install_image(self):
+        def change(f):
+            f[0x5000:0x7000] = FLASH[:0x2000]
+        rc, new, said = self.install(change, False)
+        self.assertEqual((rc, self.unit.read_bytes()), (0, b"\xff" * 0x100000), said)
+        (self.tmp / "new.bin").unlink(), (self.tmp / "backup.bin").unlink()
+        rc, new, said = self.install(change, True)
+        self.assertEqual(self.unit.read_bytes(), new, said)
+        self.assertEqual(rc, 0, said)
+
+    def test_the_boot_area_and_the_key_stay(self):
+        for at in (0x100, 0xFF010):
+            def change(f, at=at):
+                f[at] = 0
+            rc, _, said = self.install(change, True)
+            self.assertEqual((rc, self.unit.read_bytes()), (1, b"\xff" * 0x100000), said)
+            (self.tmp / "new.bin").unlink(), (self.tmp / "backup.bin").unlink()
 
 
 class Tune(unittest.TestCase):
     def test_every_note_ends_and_the_parts_fit(self):
-        from tugflash import tune
+        from tugbench import tune
         self.assertEqual([sum(n for _, n in p) for p in (tune.VERSE, tune.CHORUS)], [32, 32])
         now, sent = [0.0], []
         notes = tune.play(lambda m: sent.append(m), 30, lambda: now[0], lambda s: now.__setitem__(0, now[0] + s))

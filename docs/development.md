@@ -60,8 +60,10 @@ flash loader, the m-bootloader builds and the fonts are all inside it.
 | `src/cli.rs` | the command line, including `run-ram` |
 | `data/` | the bundled flash loader and m-bootloader builds, from its [releases](https://github.com/jvitkauskas/m-bootloader/releases) ([NOTICE](../data/NOTICE.md)) |
 | `assets/` | fonts and the window icon ([README](../assets/README.md)) |
-| `linux/`, `windows/`, `macos/` | each system's package: icons, instructions, the udev rule, the disk image |
-| `linux/package/` | the `.deb` and `.rpm`: nFPM's configuration, the launcher, AppStream metadata, the man page |
+| `linux/`, `windows/`, `macos/` | each system's package: icons, instructions, the udev rule |
+| `src/session.rs` | macOS: the session that keeps the USB access for many commands |
+| `src/sim.rs` | the pretend unit (`TUGFLASHER_SIM`) |
+| `bench/` | tests for a real FM-1, in Python ([README](../bench/README.md)) |
 
 ## Building
 
@@ -69,11 +71,12 @@ CI updates to stable Rust before building on each platform. To use the
 same toolchain locally, run `rustup update stable`.
 
 ```sh
-cargo build --release          # target/release/m-flasher
+cargo build --release          # target/release/tugboat-flasher
 cargo test --release           # FLASHER_TEST_DATA=DIR adds the tests with real flash images
+python3 bench/test_bench.py    # the bench's own, on the program just built and a pretend unit
 ```
 
-The optional test data includes `fm1-016.fwsc`, the vendor's
+The optional test data includes `tugboat.fwsc`, a Tugboat package, and `fm1-016.fwsc`, the vendor's
 [FM-1 016 package](https://yms-file-store.oss-cn-hongkong.aliyuncs.com/software/firmware/FM-1.fwsc)
 (SHA-256 `d017fb65e70aca97ee29d944470c3515a74581df5c0576bf70de917c7b2b61d5`).
 The URL may change with later releases. The tests check its three app files
@@ -88,16 +91,17 @@ the configuration's address and length from the file table, retaining its
 bytes and moving it within the boot area only when needed to fit a larger
 bootloader. It refuses to move it over other data.
 
-GitHub Actions (`.github/workflows/build.yml`) builds and tests the Linux,
-Windows and macOS packages for every push, and publishes them as a release
-for a `v*` tag; the `.deb` and `.rpm` are installed and run in clean
-containers of the distributions they are for (`linux/package/test-install.sh`).
-`linux/package/build.sh` makes them with [nFPM](https://nfpm.goreleaser.com).
-On a Mac, `macos/package.sh` makes the app and the disk image,
-and `macos/render.sh` renders the icons and the disk image's background from
-their SVGs.
+GitHub Actions (`.github/workflows/build.yml`) builds and tests on Linux, Windows and macOS. On a Mac,
+`macos/package.sh` makes the app. `assets/render.sh` renders the icons from their SVGs.
 
 ## Tested
+
+**This fork** has run on simulated units only. What talks to the chip (`src/jl.rs`, `src/usb.rs`, the loader) is M-Flasher's,
+unchanged but for names. New and **not yet run on an FM-1**: the macOS session, Tugboat's update and clean install from
+this program. The bench's checks ran on an FM-1 on 2026-12-22, then on top of the signed M-Flasher 0.13.0.
+
+The rest of this section is M-Flasher's own record.
+
 
 FM-1s sold from late 2026 have a UCUN UC25HQ80 flash (`0xB36014`) in place of the
 Puya P25Q80H (`0x856014`). Owners report backups and restores with M-Flasher on

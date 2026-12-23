@@ -8,7 +8,7 @@
 //! backup before the first write of a session.
 
 use crate::boards::{Analysis, BOARDS, Board, BootKind, CHIP_KEY, FLASH_SIZE, factory_ranges, flash_tested, flash_text};
-use crate::sectormap::{Region, sector_map};
+use crate::sectormap::{Region, TUGBOAT_PROGRAM_END, TUGBOAT_UNIT, sector_map, tugboat_layout};
 use crate::formats::{
     AppStatus, BOOT_AREA, Package, SECTOR, app_files_status, crc32, app_table, bankcb_check, bootloader_identity,
     build_boot_area, build_short_boot_area, check_boot_area, config_cut_short, config_sys_clk, reads_config, stored_bootloader,
@@ -305,7 +305,7 @@ impl<F: Flash> Session<F> {
         }
         let sha: String = Sha256::digest(&self.flash).iter().map(|b| format!("{b:02x}")).collect();
         json += &format!("  \"sha256\": \"{sha}\",\n");
-        json += &format!("  \"saved\": \"{stamp}\",\n  \"tool\": \"m-flasher {}\"\n}}\n", env!("CARGO_PKG_VERSION"));
+        json += &format!("  \"saved\": \"{stamp}\",\n  \"tool\": \"tugboat-flasher {}\"\n}}\n", env!("CARGO_PKG_VERSION"));
         Backup { image: self.flash.clone(), json, stem: self.backup_stem_at(&stamp) }
     }
 
@@ -448,11 +448,21 @@ impl<F: Flash> Session<F> {
             v
         };
         let old = regions(&self.flash);
-        if !old.is_empty() && old != regions(&padded) {
+        let tugboat = tugboat_layout(&pkg.flash);
+        if tugboat.is_some_and(|v| v != 2) {
+            return refuse("this Tugboat keeps its data in places this program does not know: use a newer Tugboat Flasher, \
+                           or Tugboat's web page");
+        }
+        let name = match tugboat {
+            Some(_) => Analysis::new(&padded, None, key).firmware_text,
+            None => pkg.identity.clone(),
+        };
+        let update = tugboat.is_some() && tugboat == tugboat_layout(&self.flash);
+        if tugboat.is_none() && !old.is_empty() && old != regions(&padded) {
             warnings.push(format!("The installed firmware ({}) keeps its data in other places than {}; what it leaves \
                                    behind can confuse the new firmware (wrong presets, no sound). To go back to a \
                                    firmware cleanly, restore a backup made while it was installed.",
-                                  self.analysis.firmware_text, pkg.identity));
+                                  self.analysis.firmware_text, name));
         }
         // the unit's boot area is kept: a bootloader is changed only from the bootloader action
         let (start, end) = (BOOT_AREA, pkg.flash.len());
@@ -462,9 +472,26 @@ impl<F: Flash> Session<F> {
                                   ranges_text(&[(start, end)])));
         }
         let mut target = self.flash.clone();
+        // Tugboat over Tugboat: the program only, as its own updater leaves what the user made
+        let end = if update { TUGBOAT_PROGRAM_END } else { end };
         target[start..end].copy_from_slice(&pkg.flash[start..end]);
         let mut allowed = vec![(start, end)];
-        notes.push(format!("Installs {} ({}).", pkg.identity, ranges_text(&allowed)));
+        notes.push(format!("Installs {} ({}).", name, ranges_text(&allowed)));
+        if update {
+            notes.push("Tugboat is updated: your sounds, settings and wavetables stay. New wavetables that come with a version \
+                        are put in by its web page's update only.".into());
+        } else if tugboat.is_some() {
+            // over another firmware, or a Tugboat from before 26.1-beta4: what is left there would be read as ours
+            for (a, b) in [(end, TUGBOAT_UNIT.0), (TUGBOAT_UNIT.1, crate::boards::KEY_MAC.0)] {
+                target[a..b].fill(0xFF);
+                allowed.push((a, b));
+            }
+            if (end..TUGBOAT_UNIT.0).chain(TUGBOAT_UNIT.1..crate::boards::KEY_MAC.0).any(|i| self.flash[i] != 0xFF) {
+                warnings.push("A clean install of Tugboat: sounds, settings and everything else saved on the unit are erased, \
+                               all but its own calibration. They come back only from a backup. To keep what an earlier \
+                               Tugboat saved, update on its web page instead.".into());
+            }
+        }
         // resources that say where they go, written as their own loader writes them: whole
         // sectors, inside one of the data regions the firmware declares (not its own area)
         let declared: Vec<(usize, usize)> = regions(&padded).iter()
@@ -524,7 +551,7 @@ impl<F: Flash> Session<F> {
             allowed.push((at, to));
             notes.push(format!("Writes the package's {} ({}).", r.name, ranges_text(&[(at, to)])));
         }
-        Plan::new(format!("Install firmware {}", pkg.identity), &self.flash, target, allowed, notes, warnings)
+        Plan::new(format!("Install firmware {name}"), &self.flash, target, allowed, notes, warnings)
     }
 
     /// Our bundled bootloader (`boot` None), a given uboot.boot, or the stock one
@@ -770,7 +797,7 @@ impl Backup {
     }
 }
 
-/// Reserve both names before writing anything. A second M-Flasher can
+/// Reserve both names before writing anything. A second Tugboat Flasher can
 /// race us, and the native dialog only knows about the .bin, not the .json.
 fn create_backup_files(path: &Path) -> Result<Option<(std::fs::File, std::fs::File)>, Error> {
     let create = |p: &Path| match std::fs::File::create_new(p) {

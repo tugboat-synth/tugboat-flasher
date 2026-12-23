@@ -1,80 +1,42 @@
-# Using M-Flasher
+# Using Tugboat Flasher
 
 ## Installing
 
-**Windows** (10 or 11). Extract `M-Flasher-…-windows.zip` and run
-`M-Flasher.exe`. When it finds the unit in download mode, Windows asks to let
-it make changes: it needs administrator rights to talk to the unit, and only
-for that, in a helper of its own. Cancelled, it asks again once the unit is
-reconnected. The app is not signed, so the first time Windows may say it
-protected your PC: choose **More info → Run anyway**.
+There are no downloads yet: build it ([how](development.md#building)). For a signed, ready-made program use the original,
+[M-Flasher](https://github.com/jvitkauskas/m-flasher).
 
-Microsoft Defender sometimes takes a new release for a threat and deletes
-it, often under a name ending in `!ml` (a guess by its machine-learning
-model). Each release is reported to Microsoft as a false alarm, which
-usually clears it within a few days: then update Defender and download it
-again. If you can't wait and the zip came from this repository's releases,
-open **Windows Security → Virus & threat protection → Protection history**
-and pick the M-Flasher entry:
-
-- **Threat quarantined**: **Actions → Restore**. Defender finds it again: in
-  the new **Threat found - action needed** entry choose **Allow on device**.
-- **Threat blocked**: **Actions → Allow**, then download the zip again.
-
-Please open an issue with the threat's name.
-
-**macOS** (Apple silicon: 11 or newer; Intel: 10.13 High Sierra or newer). Open
-`M-Flasher-…-macos.dmg` and drag M-Flasher to Applications. The first time
-macOS asks whether to open an app downloaded from the Internet: **Open**. When
-the app finds the unit:
+**macOS**: `macos/package.sh target/release/tugboat-flasher VERSION` makes `Tugboat Flasher.app`; the command line runs
+without it. When it finds the unit:
 
 - it asks for your password in the system's dialog: only an administrator may
-  take a USB device from macOS's disk driver;
-- macOS asks once whether M-Flasher may access files on a removable volume
+  take a USB device from macOS's disk driver. For many commands,
+  [one session](#macos-one-password-for-many-commands) asks once;
+- macOS asks once whether Tugboat Flasher may access files on a removable volume
   (that is the unit): choose **Allow**.
 
-Start the app soon after connecting the unit: left with macOS's disk driver,
+Start it soon after connecting the unit: left with macOS's disk driver,
 the unit may leave download mode after about half a minute.
 
-**Linux** (x86-64 or ARM64, glibc 2.35 or newer). The packages set up
-everything: the program, the udev rule that lets you reach the unit without
-root, the SCSI generic driver, and a launcher in the app menu.
+**Linux**: install the udev rule once, connect the unit, and run `./tugboat-flasher`: see
+[linux/README.txt](../linux/README.txt).
 
-- Debian 12+, Ubuntu 22.04+, Linux Mint, Raspberry Pi OS (64-bit):
-  `sudo apt install ./m-flasher_…_amd64.deb` (`_arm64.deb` for ARM64)
-- Fedora, RHEL / AlmaLinux / Rocky 10, openSUSE Tumbleweed and Leap 16:
-  `sudo dnf install ./m-flasher-….x86_64.rpm`, or `sudo zypper install
-  ./m-flasher-….x86_64.rpm` (`.aarch64.rpm` for ARM64)
-
-Connect the unit after installing (again, if it was connected), and start
-M-Flasher from the app menu, or `m-flasher` in a terminal, as yourself: under
-sudo the window cannot reach the desktop. The packages do not update
-themselves: install the new one from each release.
-
-On other distributions, use `m-flasher-…-linux-x86_64.tar.gz` (or
-`-aarch64`; `uname -m` tells which) and follow its `README.txt`: install the
-udev rule once, connect the unit, and run `./m-flasher`. M-Flasher talks to
-the unit through the SCSI generic driver: run `sudo modprobe sg` if there is
-no `/dev/sg*`, and `echo sg | sudo tee /etc/modules-load.d/m-flasher.conf` to
-load it at every start (the packages do this themselves). M-Flasher says so when
-a unit is in download mode without it. `m-flasher.png` is the icon, for a
-launcher of your own.
+**Windows** (10 or 11): run `tugboat-flasher.exe`; Windows asks for administrator rights when it finds the unit.
 
 ## Download mode
 
 The unit's chip has a USB download mode built into its ROM, which works even
 when the firmware does not. To enter it:
 
-- with the unit running normally and connected: M-Flasher finds it on USB
+- with the unit running normally and connected: Tugboat Flasher finds it on USB
   MIDI and offers **DOWNLOAD MODE**, which restarts it into download mode
-  with a MIDI message (`m-flasher download-mode` on the command line). This
+  with a MIDI message (`tugboat-flasher download-mode` on the command line). This
   works with M-VAVE's own firmware (FM-1 015, SMK-37 Pro and Elite 016) and
   Felucca, whichever bootloader the unit has. Firmwares built on them often
-  know the message too, but name their MIDI port differently, so M-Flasher
+  know the message too, but name their MIDI port differently, so Tugboat Flasher
   doesn't recognise them: under HOW TO CONNECT, **CHOOSE ITS MIDI PORT**
   lists the other MIDI ports, and the one you choose is sent the message
-  (`m-flasher download-mode --port NAME`; `m-flasher find` lists the ports).
-  Only the unit showing up in download mode confirms it; until M-Flasher
+  (`tugboat-flasher download-mode --port NAME`; `tugboat-flasher find` lists the ports).
+  Only the unit showing up in download mode confirms it; until Tugboat Flasher
   closes, that port then counts as a unit;
 - with m-bootloader: hold **REC** (SMK-37: **SEQ REC**) while switching the
   unit on;
@@ -83,17 +45,17 @@ when the firmware does not. To enter it:
 
 Connect it directly with a USB **data** cable, not through a hub. In download
 mode the unit's screen stays as it was, and nothing appears in Explorer or
-Finder: the system sees an empty disk ("WL82 UBOOT1.00"). M-Flasher finds it
+Finder: the system sees an empty disk ("WL82 UBOOT1.00"). Tugboat Flasher finds it
 by itself, reads the whole flash and shows the model, the firmware and the
 bootloader; the unit's own screen then shows what is going on.
 
 The firmware label comes from names and versions in the installed application.
 Some forks keep the original project's screen messages, so the name can still
-refer to that project. When the name is unclear, M-Flasher shows the full
+refer to that project. When the name is unclear, Tugboat Flasher shows the full
 product code (for example `FM-1_7654321`) or `unknown` if it can't find one.
 `(stock)` means the product code and settings location match a known factory
 release. A modified build can keep both. The label does not determine which
-hardware M-Flasher detects or which flash areas it can write.
+hardware Tugboat Flasher detects or which flash areas it can write.
 
 A unit with the stock bootloader and a working stock firmware cannot be put
 in download mode from its keys: use **DOWNLOAD MODE**. If the firmware does
@@ -101,7 +63,7 @@ not start, the USB_KEY dongle (a Raspberry Pi Pico) still reaches download
 mode.
 
 When you are done, unplug the unit and switch it off and on again, or run
-`m-flasher restart`: it resets the unit from download mode, without touching
+`tugboat-flasher restart`: it resets the unit from download mode, without touching
 the flash, and waits for the firmware to show up on USB MIDI (the SMK-37's
 stock firmware takes about half a minute).
 
@@ -112,6 +74,7 @@ stock firmware takes about half a minute).
 | **Back up the whole flash** | nothing: saves the 1 MiB flash image and a `.json` describing it |
 | **Restore a backup** | the parts that differ; a backup of another unit keeps this unit's own factory data (calibration, Bluetooth address). With **Keep this unit's bootloader**, not the boot area (16 KiB): an older backup then leaves a newer m-bootloader in place |
 | **Install firmware (.fwsc)** | the firmware from an M-VAVE package (or a custom one in the same format); the unit's boot area is kept. Nothing outside the package is erased |
+| **Install firmware**, Tugboat's package | on a unit with the same Tugboat layout only the program: sounds, settings and wavetables stay. Over another firmware a clean install: everything saved is erased but the unit's calibration, with a warning |
 | **Install m-bootloader** | the boot area only (16 KiB), the build for the identified model; of the unit's boot configuration, which it does not read, only the chip key that firmware installers need is kept |
 | **Put back the stock bootloader** | the boot area only, all of it from an official package, the full configuration included |
 
@@ -149,7 +112,7 @@ earlier firmware with its data.
 
 The **Fame MiniFM** is treated as an FM-1. Either model's package installs on
 the other because `MiniFM_016` and `FM-1_016` share a chip key, data layout and
-boot area. M-Flasher warns if the installed firmware's model codes conflict
+boot area. Tugboat Flasher warns if the installed firmware's model codes conflict
 with each other or with the package target. The unit may report a different
 model after installation, especially with custom firmware. Check the reported
 model after restart before choosing a package in M-UPGRADE. The backup made
@@ -172,7 +135,7 @@ start normally, including 1.2 from Melodee's or fm1-base's installer option. m-b
 **`FAILED -5` on the unit's screen:** Melodee's **Return to official V15**, and
 M-UPGRADE on an SMK-37 running Felucca-family firmware, stop there because the
 unit's boot area differs from the package's, as it does with any m-bootloader.
-The boot area and firmware stay as they were. Restore a backup with M-Flasher
+The boot area and firmware stay as they were. Restore a backup with Tugboat Flasher
 instead, or install the firmware and then put back the stock bootloader.
 
 ## Saving a backup
@@ -181,11 +144,11 @@ Select **Back up the whole flash**, then **Save full backup…** to choose a
 folder and filename. Suggested names, automatic backups and CLI exports
 include the model, date, time and installed firmware when known, for example
 `fm1-20261220-143052-SHRUB-V2.55.bin`. You can edit the suggested name.
-Keep the `.bin` and its matching `.json` together so M-Flasher can check the
+Keep the `.bin` and its matching `.json` together so Tugboat Flasher can check the
 image and identify the unit when restoring. Choose a new name if either file
 already exists.
 
-Before the first write of each session, M-Flasher automatically saves a
+Before the first write of each session, Tugboat Flasher automatically saves a
 separate recovery backup in the default folder, even if you have already used
 **Save full backup…**. If a write fails after erasing starts, a manual backup
 can contain a mix of old and new data. While any written sector remains
@@ -195,12 +158,12 @@ export. Writing a different area, such as the bootloader, leaves that warning
 in place. Retry the interrupted write or restore the original recovery backup
 before switching off the unit.
 
-Before each later write, M-Flasher checks both recovery files. If either is
+Before each later write, Tugboat Flasher checks both recovery files. If either is
 unavailable or has changed, it saves another copy of the original pair.
 If it can't save the copy, the write stops before erasing any sectors.
 
-The **Backups** link opens the default folder, `Documents/M-Flasher/backups`
-in your home folder.
+The **Backups** link opens the default folder, `Documents/Tugboat Flasher/backups`
+in your home folder, or `Documents/M-Flasher/backups` if only that one is there.
 
 ## The flash map
 
@@ -215,16 +178,18 @@ and verified. Hover over a sector to see its address and contents.
 The same executable is a command-line tool when given arguments:
 
 ```sh
-m-flasher find                 # the units in download mode (and those running, on USB MIDI)
-m-flasher download-mode        # switch a running unit to download mode over USB MIDI
-m-flasher download-mode --port NAME   # the same, for a port whose name isn't recognised
-m-flasher restart              # leave download mode: the unit resets and starts its firmware
-m-flasher info                 # what is on the unit
-m-flasher backup [DIR]
-m-flasher restore BACKUP.bin
-m-flasher firmware PACKAGE.fwsc
-m-flasher bootloader [--stock PACKAGE.fwsc | --file UBOOT.boot]
-m-flasher run-ram IMAGE --addr 0x01C28000 [--call FC60]... [--read ADDR:LEN -o OUT]
+tugboat-flasher find                 # the units in download mode (and those running, on USB MIDI)
+tugboat-flasher download-mode        # switch a running unit to download mode over USB MIDI
+tugboat-flasher download-mode --port NAME   # the same, for a port whose name isn't recognised
+tugboat-flasher restart              # leave download mode: the unit resets and starts its firmware
+tugboat-flasher info                 # what is on the unit
+tugboat-flasher backup [DIR]
+tugboat-flasher restore BACKUP.bin
+tugboat-flasher firmware PACKAGE.fwsc
+tugboat-flasher bootloader [--stock PACKAGE.fwsc | --file UBOOT.boot]
+tugboat-flasher compare BACKUP.bin   # is the flash still this? writes nothing
+tugboat-flasher session start        # macOS: one password for many commands
+tugboat-flasher run-ram IMAGE --addr 0x01C28000 [--call FC60]... [--read ADDR:LEN -o OUT]
 ```
 
 Options: `--device PATH` (with more than one unit), `--board fm1|smk37` (when
@@ -233,22 +198,45 @@ the model is uncertain), `--backup-dir DIR`, `--yes`, `--keep-bootloader`
 start the unit once written). Changes are shown first
 and need a typed `yes`, or `--yes`.
 
-- Windows: `M-Flasher.exe info`; Windows asks for administrator rights the
+- Windows: `tugboat-flasher.exe info`; Windows asks for administrator rights the
   same way, or run it from an administrator prompt.
-- macOS: `/Applications/M-Flasher.app/Contents/MacOS/M-Flasher info`, from
+- macOS: `/Applications/Tugboat Flasher.app/Contents/MacOS/tugboat-flasher info`, from
   Terminal; it asks for the password the same way, or run it with `sudo`. Not
   over SSH: macOS asks about the removable volume only on the screen.
-- Linux: `m-flasher info` (from the tarball: `./m-flasher info`); `man m-flasher` with the packages.
+- Linux: `tugboat-flasher info`.
+
+## Scripts
+
+- `--dry-run` (restore, firmware, bootloader) shows what would change and writes nothing.
+- `--json` (find, info) answers with one JSON object on standard output; everything else goes to standard error.
+- Exit code: 0 done, 1 refused or failed, 3 `compare` found differences.
+- `TUGFLASHER_SIM=FLASH.bin` puts a pretend unit in download mode, for the window too: `FLASH.bin` is a **copy** of a
+  whole flash (a backup's `.bin`), and what is written goes to it. Real units are not looked for then. It answers the ROM's
+  and the loader's commands; it does not run programs.
+- [bench/](../bench/README.md) has tests for a real FM-1 built on these.
+
+### macOS: one password for many commands
+
+```sh
+tugboat-flasher session start [--write] [--minutes 30]
+tugboat-flasher session status
+tugboat-flasher session stop
+```
+
+`session start` asks for the password once and keeps the USB access open for the commands that follow, until it has been
+unused for that many minutes. Only your user can use it. Without `--write` it passes on nothing that erases or writes the
+flash. (A program started with `run-ram` is code of its own and could: run only those you trust.) The window does not use
+the session.
 
 ## Running your own program in RAM
 
-`m-flasher run-ram` is for developers: it uploads a program of your own to the
+`tugboat-flasher run-ram` is for developers: it uploads a program of your own to the
 chip's RAM through download mode, starts it, and then talks to it. It is how
-m-bootloader's flash loader is started, without M-Flasher's own loader and
+m-bootloader's flash loader is started, without Tugboat Flasher's own loader and
 without any flash operation.
 
 ```sh
-m-flasher run-ram prog.bin --addr 0x01C28000 --call FC60 --call FC61 \
+tugboat-flasher run-ram prog.bin --addr 0x01C28000 --call FC60 --call FC61 \
                   --read 0x01C28000:4096 -o ram.bin
 ```
 
@@ -275,14 +263,14 @@ m-flasher run-ram prog.bin --addr 0x01C28000 --call FC60 --call FC61 \
 A program doesn't have to go back to the ROM. It can move to its own stack as
 soon as it starts, turn off interrupts and the watchdog, and never return,
 which is how m-bootloader's RAM stage runs. The ROM's USB service stops then,
-before it answers the jump, so M-Flasher says it can't confirm the start and
+before it answers the jump, so Tugboat Flasher says it can't confirm the start and
 exits with success: go by what the unit does. `--call` and `--read` can't be
 used with such a program, and asking for them gives an error.
 
 This **runs arbitrary code on the chip**: only run programs you trust and
 understand. It does not write to the flash itself, but a program of yours can
 do anything the chip can. Nothing is kept: **switching the unit off and on
-again returns it to normal**. It works whether or not M-Flasher's loader was
+again returns it to normal**. It works whether or not Tugboat Flasher's loader was
 started before, and does not start it.
 
 ## Slow USB ports

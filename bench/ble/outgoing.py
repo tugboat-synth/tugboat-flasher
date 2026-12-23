@@ -11,9 +11,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from tugflash.midi import Midi, Port                                                   # noqa: E402
+from tugbench.midi import Midi, Port                                                   # noqa: E402
 
-loader = importlib.machinery.SourceFileLoader("flasher", str(ROOT / "tugboat-flasher"))
+loader = importlib.machinery.SourceFileLoader("flasher", str(ROOT / "tugboat-bench"))
 fl = importlib.util.module_from_spec(importlib.util.spec_from_loader("flasher", loader))
 loader.exec_module(fl)
 

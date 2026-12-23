@@ -2,12 +2,12 @@
 //!
 //! Only root may take the unit from macOS's disk driver, and after that only
 //! root may open it. The window stays a normal app (in the Dock, its files the
-//! user's); when it first opens a unit it starts `M-Flasher --usb-helper` as
+//! user's); when it first opens a unit it starts `tugboat-flasher --usb-helper` as
 //! root, after the system's password dialog, and passes it each command over
 //! a pipe. The helper is started with AuthorizationExecuteWithPrivileges, as a
 //! child of the app: macOS lets a root process use the unit only when it
-//! descends from a process of the user's (M-Flasher here, Terminal under sudo),
-//! and then asks the user, once, to let M-Flasher access the removable volume
+//! descends from a process of the user's (Tugboat Flasher here, Terminal under sudo),
+//! and then asks the user, once, to let Tugboat Flasher access the removable volume
 //! (the unit). Started any other way (osascript's administrator privileges, a
 //! launchd job, "responsible for itself") it is refused without asking. The
 //! call is deprecated, but nothing newer starts a root process that way.
@@ -23,7 +23,7 @@ use std::os::fd::FromRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::sync::Mutex;
 
-/// `M-Flasher --usb-helper`: the root helper.
+/// `tugboat-flasher --usb-helper`: the root helper.
 pub const USB_HELPER: &str = "--usb-helper";
 
 const FIND: u8 = 1;
@@ -43,24 +43,33 @@ fn is_root() -> bool {
 
 // ------------------------------------------------------------ the app side ---
 
-/// The pipe to the running helper.
+#[path = "session.rs"]
+pub mod session;
+
+trait Stream: Read + Write + Send {}
+impl<T: Read + Write + Send> Stream for T {}
+
+/// The pipe to the running helper, or the session that lends one (session.rs).
 struct Helper {
-    pipe: File,
+    pipe: Box<dyn Stream>,
 }
+
+/// Whether to use a session: the command line does, the window does not.
+pub static SESSIONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static HELPER: Mutex<Option<Helper>> = Mutex::new(None);
 
 impl Helper {
     /// Starts the helper after the system's password dialog.
     fn start() -> Result<Helper, ScsiError> {
-        let refused = || ScsiError::NeedsAdmin("M-Flasher needs an administrator's password to reach the unit: reconnect it to be asked again".into());
+        let refused = || ScsiError::NeedsAdmin("Tugboat Flasher needs an administrator's password to reach the unit: reconnect it to be asked again".into());
         let exe = std::env::current_exe().map_err(|e| ScsiError::Failed(e.to_string()))?;
         let path = CString::new(exe.as_os_str().as_bytes()).map_err(|e| ScsiError::Failed(e.to_string()))?;
         let arg = CString::new(USB_HELPER).unwrap();
         let argv = [arg.as_ptr(), std::ptr::null()];
-        let prompt = c"M-Flasher needs administrator rights to reach the unit's USB download mode.";
+        let prompt = c"Tugboat Flasher needs administrator rights to reach the unit's USB download mode.";
         // Looked up when needed, not linked: the call is long deprecated, and
-        // were macOS to drop it, a linked M-Flasher would not start at all,
+        // were macOS to drop it, a linked Tugboat Flasher would not start at all,
         // not even for the command line under sudo, which doesn't use it.
         type Execute = unsafe extern "C" fn(*mut c_void, *const c_char, u32, *const *const c_char, *mut *mut libc::FILE) -> i32;
         // SAFETY: dlsym with a valid C string; a null pointer is None, and
@@ -70,7 +79,7 @@ impl Helper {
         };
         let Some(execute) = execute else {
             return Err(ScsiError::NeedsAdmin(
-                "this macOS no longer lets an app ask for administrator rights this way: run M-Flasher from Terminal \
+                "this macOS no longer lets an app ask for administrator rights this way: run Tugboat Flasher from Terminal \
                  with sudo".into()));
         };
         // SAFETY: Security framework calls with initialised items; every
@@ -111,7 +120,7 @@ impl Helper {
             if fd < 0 {
                 return Err(ScsiError::Failed(format!("cannot talk to the USB helper: {error}")));
             }
-            Ok(Helper { pipe: File::from_raw_fd(fd) })
+            Ok(Helper { pipe: Box::new(File::from_raw_fd(fd)) })
         }
     }
 
@@ -130,10 +139,12 @@ impl Helper {
 fn ask(request: &[u8], start: bool) -> Result<Vec<u8>, ScsiError> {
     let mut helper = HELPER.lock().unwrap();
     if helper.is_none() {
-        if !start {
-            return Err(ScsiError::Failed("no helper".into()));
-        }
-        *helper = Some(Helper::start()?);
+        let lent = SESSIONS.load(std::sync::atomic::Ordering::Relaxed).then(session::connect).flatten();
+        *helper = Some(match lent {
+            Some(s) => Helper { pipe: Box::new(s) },
+            None if !start => return Err(ScsiError::Failed("no helper".into())),
+            None => Helper::start()?,
+        });
     }
     match helper.as_mut().unwrap().call(request) {
         Ok((OK, payload)) => Ok(payload),

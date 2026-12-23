@@ -190,7 +190,7 @@ pub struct Controller {
     shared: Arc<Mutex<Shared>>,
     unit: Arc<Mutex<Option<Unit>>>,
     plan: Arc<Mutex<Option<Plan>>>,
-    /// The unit M-Flasher had no rights to open (the system's dialog for
+    /// The unit Tugboat Flasher had no rights to open (the system's dialog for
     /// administrator rights cancelled, Linux's udev rule missing), or on
     /// Windows could not open at all: not tried, nor asked about, again every
     /// scan, only once it is reconnected.
@@ -231,7 +231,7 @@ impl Controller {
     pub fn new(ctx: egui::Context) -> Controller {
         let c = Self::idle(ctx);
         let open_version = c.snapshot().open_version;
-        c.log(format!("M-Flasher {} started · m-bootloader {open_version} bundled", env!("CARGO_PKG_VERSION")));
+        c.log(format!("Tugboat Flasher {} started · m-bootloader {open_version} bundled", env!("CARGO_PKG_VERSION")));
         c.refresh_backups();
         let scanner = c.clone();
         std::thread::spawn(move || scanner.scan_loop());
@@ -448,7 +448,7 @@ impl Controller {
 
     /// Send the soft key to a MIDI port the user chose as the unit's (its
     /// name isn't recognised). Only the unit showing up in download mode says
-    /// that it was one: the port is then taken for a unit until M-Flasher closes.
+    /// that it was one: the port is then taken for a unit until Tugboat Flasher closes.
     pub fn enter_download_mode_by(&self, port: String) {
         self.work("switching to download mode", move |c| {
             let unit = crate::midi::port_named(&port, true).map_err(Error::Refused)?;
@@ -1155,8 +1155,8 @@ fn recent_backups(dir: &Path, saved: Option<PathBuf>, n: usize) -> Vec<BackupInf
 
 /// The picker's claim, given back if its thread ends without giving it back
 /// itself (a panic in the file dialog): the window's controls would otherwise
-/// stay disabled until M-Flasher is restarted. (Only where panics unwind:
-/// release builds abort on a panic, so there a failing file dialog ends M-Flasher.)
+/// stay disabled until Tugboat Flasher is restarted. (Only where panics unwind:
+/// release builds abort on a panic, so there a failing file dialog ends Tugboat Flasher.)
 struct PickerClaim(Option<Controller>);
 
 impl Drop for PickerClaim {
@@ -1175,7 +1175,7 @@ mod picker_tests {
 
     #[test]
     fn missing_previous_restore_folder_falls_back_to_backups() {
-        let root = std::env::temp_dir().join(format!("m-flasher-picker-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("tugboat-flasher-picker-{}", std::process::id()));
         let backups = root.join("backups");
         let downloads = root.join("Downloads");
         std::fs::create_dir_all(&backups).unwrap();
@@ -1261,7 +1261,7 @@ mod picker_tests {
 
     #[test]
     fn recent_backups_include_the_selected_file_only_from_another_folder() {
-        let root = std::env::temp_dir().join(format!("m-flasher-recent-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("tugboat-flasher-recent-{}", std::process::id()));
         let default = root.join("backups");
         std::fs::create_dir_all(&default).unwrap();
         let saved = root.join("custom.BIN");

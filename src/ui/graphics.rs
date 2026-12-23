@@ -102,7 +102,7 @@ impl log::Log for GraphicsLog {
 #[cfg(windows)]
 pub(super) fn run() -> Result<(), String> {
     let logging = log::set_logger(&LOG).is_ok();
-    let software = std::env::var("MFLASHER_SOFTWARE_DRAWING").is_ok_and(|v| !v.is_empty() && v != "0");
+    let software = std::env::var("TUGFLASHER_SOFTWARE_DRAWING").is_ok_and(|v| !v.is_empty() && v != "0");
 
     // eframe reuses its event loop. Retry only before App::new has started
     // the controller and its device scanner, never after a running app fails.
@@ -119,7 +119,7 @@ pub(super) fn run() -> Result<(), String> {
             log::set_max_level(log::LevelFilter::Error);
         }
         let mut startup = Some(startup_hook(backend, failures, crate::window_error));
-        let result = eframe::run_native("M-Flasher", options, Box::new(|cc| {
+        let result = eframe::run_native("Tugboat Flasher", options, Box::new(|cc| {
             if let Some(restore) = startup.take() {
                 restore();
             }
@@ -185,7 +185,7 @@ mod tests {
     fn startup_panic_reports_the_renderer_and_restores_the_hook() {
         // Panic hooks are process-wide. Keep the simulated failure away from
         // tests running in parallel and never open a real Windows dialog.
-        const CHILD: &str = "MFLASHER_TEST_STARTUP_PANIC";
+        const CHILD: &str = "TUGFLASHER_TEST_STARTUP_PANIC";
         if std::env::var_os(CHILD).is_none() {
             let result = std::process::Command::new(std::env::current_exe().unwrap())
                 .arg("startup_panic_reports_the_renderer_and_restores_the_hook")

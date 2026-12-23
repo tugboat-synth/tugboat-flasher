@@ -1,11 +1,13 @@
 //! Command-line mode (the same operations as the window):
 //!
 //! ```text
-//! m-flasher find | download-mode | restart | info | backup [DIR] | restore BACKUP.bin [--keep-bootloader]
+//! tugboat-flasher find | download-mode | restart | info | backup [DIR] | restore BACKUP.bin [--keep-bootloader]
 //!           firmware PACKAGE.fwsc
 //!           bootloader [--stock PACKAGE.fwsc | --file UBOOT.boot]
+//!           compare BACKUP.bin | session start|status|stop (macOS)
 //!           run-ram IMAGE --addr ADDR [--call OPCODE]... [--read ADDR:LEN -o OUT]
 //! options:  --device PATH  --board fm1|smk37  --backup-dir DIR  --yes
+//!           --dry-run (the plan only)  --json (find, info)
 //!           --restart (restore, firmware, bootloader: start the unit afterwards)
 //! ```
 
@@ -15,19 +17,26 @@ use crate::scsi::{Device, ScsiError, find_devices};
 use std::io::Write;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: m-flasher [find | download-mode [--port NAME] | restart | info | backup [DIR] | restore BACKUP.bin [--keep-bootloader] |
+const USAGE: &str = "usage: tugboat-flasher [find | download-mode [--port NAME] | restart | info | backup [DIR] | restore BACKUP.bin [--keep-bootloader] |
                  firmware PACKAGE.fwsc |
                  bootloader [--stock PACKAGE.fwsc | --file UBOOT.boot] |
+                 compare BACKUP.bin |
+                 session start [--write] [--minutes N] | session status | session stop |
                  run-ram IMAGE --addr ADDR [--call OPCODE]... [--read ADDR:LEN -o OUT]]
        options: --device PATH  --board fm1|smk37  --backup-dir DIR  --yes
                 --port NAME (download-mode: the unit's MIDI port, when its name isn't recognised)
                 --restart (restore, firmware, bootloader: start the unit when written)
-       without arguments: the window (`m-flasher run-ram --help`: the run-ram command)";
+                --dry-run (restore, firmware, bootloader: show what would change, write nothing)
+                --json (find, info: the answer as one JSON object, for scripts)
+       without a unit: TUGFLASHER_SIM=FLASH.bin (a copy of a whole flash) pretends to be one in
+                download mode; what is written goes to that file
+       exit code: 0 done, 1 refused or failed, 3 compare found differences
+       without arguments: the window (`tugboat-flasher run-ram --help`: the run-ram command)";
 
-const RUN_RAM_HELP: &str = "usage: m-flasher run-ram IMAGE --addr ADDR [--call OPCODE]... [--read ADDR:LEN -o OUT] [--device PATH]
+const RUN_RAM_HELP: &str = "usage: tugboat-flasher run-ram IMAGE --addr ADDR [--call OPCODE]... [--read ADDR:LEN -o OUT] [--device PATH]
 
 Runs your own program in the unit's RAM, through the chip's download mode, and
-talks to it. It does not start M-Flasher's flash loader and does not touch the
+talks to it. It does not start Tugboat Flasher's flash loader and does not touch the
 flash; it works the same when the loader is already running. The program runs
 until the unit is switched off and on again. A program that doesn't return to
 the ROM takes USB down, so the jump can't be confirmed; that isn't an error.
@@ -51,12 +60,19 @@ the ROM takes USB down, so the jump can't be confirmed; that isn't an error.
 This runs arbitrary code on the chip. Use it only with programs you trust.";
 
 pub fn default_backup_dir() -> PathBuf {
+    // a pretend unit's backups are not among the real ones
+    if let Some(f) = crate::scsi::sim::file() {
+        return f.with_extension("backups");
+    }
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
     // under sudo the backups still go to the user's own Documents
     #[cfg(unix)]
     let home = sudo_user_home().unwrap_or(home);
     let docs = home.join("Documents");
-    (if docs.is_dir() { docs } else { home }).join("M-Flasher").join("backups")
+    let root = if docs.is_dir() { docs } else { home };
+    // someone who used M-Flasher has their backups there: one list, not two
+    let (ours, theirs) = (root.join("Tugboat Flasher").join("backups"), root.join("M-Flasher").join("backups"));
+    if !ours.is_dir() && theirs.is_dir() { theirs } else { ours }
 }
 
 /// The home folder of the user who ran sudo, when running as root under it.
@@ -79,7 +95,15 @@ fn sudo_user_home() -> Option<PathBuf> {
     }
 }
 
+/// Whether someone watches: a script's log gets no percentages.
+fn watched() -> bool {
+    std::io::IsTerminal::is_terminal(&std::io::stderr())
+}
+
 fn progress(done: usize, total: usize) {
+    if !watched() {
+        return;
+    }
     eprint!("\r  {:3}%", 100 * done / total.max(1));
     if done >= total {
         eprintln!();
@@ -148,6 +172,10 @@ fn restart(path: &str) -> Result<(), Error> {
         std::thread::sleep(std::time::Duration::from_millis(250));
         !find_devices().iter().any(|(p, _)| p == path)
     });
+    if gone && crate::scsi::sim::file().is_some() {
+        println!("The simulated unit left download mode");
+        return Ok(());
+    }
     if !gone {
         return Err(Error::Refused(format!("{path} is still in download mode: the unit did not reset")));
     }
@@ -178,7 +206,7 @@ fn pick_device(device: Option<String>) -> Result<String, Error> {
     let devs = find_devices();
     match devs.len() {
         0 if !crate::midi::find_units().is_empty() => {
-            Err(Error::Refused("the unit is running, not in download mode: `m-flasher download-mode` switches it".into()))
+            Err(Error::Refused("the unit is running, not in download mode: `tugboat-flasher download-mode` switches it".into()))
         }
         0 if crate::scsi::needs_sg_driver() => Err(Error::Refused(SG_DRIVER.into())),
         0 => Err(Error::Refused("no unit in download mode found (a USB disk \"WL82 UBOOT1.00\")".into())),
@@ -272,9 +300,61 @@ impl RamJob {
     }
 }
 
+/// compare's exit code when the flash is not the backup's.
+const DIFFERS: i32 = 3;
+
+fn quoted(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c < ' ' => out += &format!("\\u{:04x}", c as u32),
+            c => out.push(c),
+        }
+    }
+    out + "\""
+}
+
+fn object(fields: &[(&str, String)]) -> String {
+    format!("{{{}}}", fields.iter().map(|(k, v)| format!("{}: {v}", quoted(k))).collect::<Vec<_>>().join(", "))
+}
+
+fn list(items: impl IntoIterator<Item = String>) -> String {
+    format!("[{}]", items.into_iter().collect::<Vec<_>>().join(", "))
+}
+
+/// The ranges (whole sectors) in which two flash images differ.
+fn differences(a: &[u8], b: &[u8]) -> Vec<(usize, usize)> {
+    let size = crate::formats::SECTOR;
+    let mut out: Vec<(usize, usize)> = vec![];
+    for at in (0..a.len().max(b.len())).step_by(size) {
+        let part = |x: &[u8]| x.get(at..(at + size).min(x.len())).map(<[u8]>::to_vec);
+        if part(a) != part(b) {
+            match out.last_mut() {
+                Some(last) if last.1 == at => last.1 = at + size,
+                _ => out.push((at, at + size)),
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn json_and_differences() {
+    assert_eq!(object(&[("a", quoted("x\"\\\n")), ("b", list([quoted("1"), quoted("2")]))]), "{\"a\": \"x\\\"\\\\\\u000a\", \"b\": [\"1\", \"2\"]}");
+    let a = vec![0u8; 0x5000];
+    let mut b = a.clone();
+    assert_eq!(differences(&a, &b), []);
+    (b[0], b[0x1FFF], b[0x4000]) = (1, 1, 1);
+    assert_eq!(differences(&a, &b), [(0, 0x2000), (0x4000, 0x5000)]);
+    assert_eq!(differences(&a, &a[..0x3000]), [(0x3000, 0x5000)]);
+}
+
 pub fn run(args: Vec<String>) -> i32 {
+    #[cfg(target_os = "macos")]
+    crate::scsi::macos::SESSIONS.store(true, std::sync::atomic::Ordering::Relaxed);
     match main(args) {
-        Ok(()) => 0,
+        Ok(code) => code,
         Err(e) => {
             eprintln!("{}", match &e {
                 Error::Refused(s) => format!("Refused: {s}"),
@@ -285,7 +365,8 @@ pub fn run(args: Vec<String>) -> i32 {
     }
 }
 
-fn main(args: Vec<String>) -> Result<(), Error> {
+fn main(args: Vec<String>) -> Result<i32, Error> {
+    let (mut dry, mut json, mut write, mut minutes) = (false, false, false, None);
     let (mut pos, mut device, mut board, mut backup_dir, mut yes) = (vec![], None, None, default_backup_dir(), false);
     let (mut stock, mut file, mut then_restart) = (None, None, false);
     let mut keep_boot = false;
@@ -306,10 +387,14 @@ fn main(args: Vec<String>) -> Result<(), Error> {
             "--read" => read_spec = Some(val("--read")?),
             "-o" | "--output" => output = Some(val("-o")?),
             "--yes" => yes = true,
+            "--dry-run" => dry = true,
+            "--json" => json = true,
+            "--write" => write = true,
+            "--minutes" => minutes = Some(val("--minutes")?),
             "--with-bootloader" => {
                 return Err(Error::Refused("--with-bootloader was removed: installing firmware keeps the unit's \
                                            bootloader. To put back a package's stock bootloader, use \
-                                           `m-flasher bootloader --stock PACKAGE.fwsc`"
+                                           `tugboat-flasher bootloader --stock PACKAGE.fwsc`"
                     .into()));
             }
             "--wipe-settings" => {
@@ -321,11 +406,11 @@ fn main(args: Vec<String>) -> Result<(), Error> {
             "--restart" => then_restart = true,
             "--version" => {
                 println!("{}", env!("CARGO_PKG_VERSION"));
-                return Ok(());
+                return Ok(0);
             }
             "-h" | "--help" => {
                 println!("{}", if pos.first().map(String::as_str) == Some("run-ram") { RUN_RAM_HELP } else { USAGE });
-                return Ok(());
+                return Ok(0);
             }
             s if s.starts_with("--") => return Err(Error::Refused(format!("unknown option {s}\n{USAGE}"))),
             _ => pos.push(a),
@@ -342,6 +427,37 @@ fn main(args: Vec<String>) -> Result<(), Error> {
     if port.is_some() && cmd != "download-mode" {
         return Err(Error::Refused(format!("--port is for download-mode\n{USAGE}")));
     }
+    if dry && !matches!(cmd.as_str(), "restore" | "firmware" | "bootloader") {
+        return Err(Error::Refused(format!("--dry-run is for restore, firmware and bootloader\n{USAGE}")));
+    }
+    if json && !matches!(cmd.as_str(), "find" | "info") {
+        return Err(Error::Refused(format!("--json is for find and info\n{USAGE}")));
+    }
+    if (write || minutes.is_some()) && !(cmd == "session" && pos.get(1).is_some_and(|w| w == "start")) {
+        return Err(Error::Refused(format!("--write and --minutes are for session start\n{USAGE}")));
+    }
+    if cmd == "session" {
+        let minutes = minutes.as_deref().unwrap_or("30").parse::<u64>().ok().filter(|m| (1..=720).contains(m))
+            .ok_or_else(|| Error::Refused("--minutes: 1 to 720".into()))?;
+        let what = pos.get(1).map_or("", String::as_str);
+        #[cfg(target_os = "macos")]
+        println!("{}", crate::scsi::macos::session::command(what, write, minutes).map_err(Error::Refused)?);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (what, write, minutes);
+            println!("no session is needed here: it is for macOS, which asks for a password for every command");
+        }
+        return Ok(0);
+    }
+    if cmd == "find" && json {
+        let named = |k: &str, v: String| object(&[(k, quoted(&v))]);
+        println!("{}", object(&[
+            ("download_mode", list(find_devices().into_iter().map(|(p, d)| object(&[("path", quoted(&p)), ("name", quoted(&d))])))),
+            ("running", list(crate::midi::find_units().into_iter().map(|u| named("port", u.name.to_string())))),
+            ("other_midi", list(crate::midi::other_ports().into_iter().map(|u| named("port", u.name.to_string())))),
+        ]));
+        return Ok(0);
+    }
     if cmd == "find" {
         for (p, d) in find_devices() {
             println!("{p}\t{d}");
@@ -355,23 +471,23 @@ fn main(args: Vec<String>) -> Result<(), Error> {
         if crate::scsi::needs_sg_driver() {
             eprintln!("{SG_DRIVER}");
         }
-        return Ok(());
+        return Ok(0);
     }
     if cmd == "download-mode" {
-        return download_mode(port);
+        return download_mode(port).map(|()| 0);
     }
     if cmd == "restart" {
         if find_devices().is_empty() {
             if let Some(u) = crate::midi::find_units().first() {
                 println!("The {} is running already (on USB MIDI)", u.name);
-                return Ok(());
+                return Ok(0);
             }
         }
         let path = pick_device(device)?;
         println!("Connecting to {path}");
-        return restart(&path);
+        return restart(&path).map(|()| 0);
     }
-    if !matches!(cmd.as_str(), "info" | "backup" | "restore" | "firmware" | "bootloader" | "run-ram") {
+    if !matches!(cmd.as_str(), "info" | "backup" | "compare" | "restore" | "firmware" | "bootloader" | "run-ram") {
         return Err(Error::Refused(USAGE.into()));
     }
     if cmd != "run-ram" && (ram_addr.is_some() || !calls.is_empty() || read_spec.is_some() || output.is_some()) {
@@ -384,12 +500,23 @@ fn main(args: Vec<String>) -> Result<(), Error> {
     } else {
         None
     };
+    // (checked before the unit is touched)
+    let wanted = if cmd == "compare" {
+        let f = pos.get(1).ok_or_else(|| Error::Refused(USAGE.into()))?;
+        let data = read(f)?;
+        crate::ops::check_backup_file(std::path::Path::new(f), &data)?;
+        Some(data)
+    } else {
+        None
+    };
     let path = pick_device(device)?;
-    println!("Connecting to {path}");
-    let mut log = |s: String| println!("{s}");
+    // with --json the answer alone is on standard output
+    let say = move |s: String| if json { eprintln!("{s}") } else { println!("{s}") };
+    say(format!("Connecting to {path}"));
+    let mut log = say;
     if let Some(job) = ram {
         let mut c = Connection::open(&path, Device::open(&path)?)?;
-        return job.run(&mut c, &mut log);
+        return job.run(&mut c, &mut log).map(|()| 0);
     }
     let conn = Connection::start(&path, Device::open(&path)?, &mut log)?;
     let mut s = Session::open(conn, backup_dir, &mut log, &mut progress)?;
@@ -401,6 +528,17 @@ fn main(args: Vec<String>) -> Result<(), Error> {
         s.board_override = Some(board_from_key(&b).ok_or_else(|| Error::Refused(format!("unknown board {b}")))?);
     }
     s.show_on_unit();
+    if json {
+        let mut fields: Vec<(&str, String)> = s.info().into_iter().map(|(k, v)| (k, quoted(&v))).collect();
+        let map = crate::sectormap::sector_map(&s.flash, crate::jl::Flash::chip_key(&s.dev), s.board());
+        let regions = crate::sectormap::Region::LEGEND.iter().filter_map(|&r| {
+            let ranges = crate::sectormap::region_ranges(&map, r);
+            (!ranges.is_empty()).then(|| (r.name(), quoted(&ranges)))
+        });
+        fields.push(("sectors", object(&regions.collect::<Vec<_>>())));
+        println!("{}", object(&fields));
+        return Ok(0);
+    }
     for (k, v) in s.info() {
         println!("  {k:11} {v}");
     }
@@ -408,11 +546,20 @@ fn main(args: Vec<String>) -> Result<(), Error> {
         println!("    {} {t}", if *strong { "*" } else { "-" });
     }
     let plan = match cmd.as_str() {
-        "info" => return Ok(()),
+        "info" => return Ok(0),
+        "compare" => {
+            let off = differences(&s.flash, wanted.as_deref().unwrap_or_default());
+            if off.is_empty() {
+                println!("The same, every byte");
+                return Ok(0);
+            }
+            println!("Differs at {}", crate::ops::ranges_text(&off));
+            return Ok(DIFFERS);
+        }
         "backup" => {
             let p = s.save_backup(pos.get(1).map(|d| std::path::Path::new(d)))?;
             println!("Backup saved: {}", p.display());
-            return Ok(());
+            return Ok(0);
         }
         "restore" => {
             let f = pos.get(1).ok_or_else(|| Error::Refused(USAGE.into()))?;
@@ -427,11 +574,19 @@ fn main(args: Vec<String>) -> Result<(), Error> {
             _ => s.plan_bootloader(None, None)?,
         },
     };
+    if dry {
+        println!("\n{}", plan.describe());
+        for w in &plan.warnings {
+            println!("WARNING: {w}");
+        }
+        println!("Nothing written (--dry-run).");
+        return Ok(0);
+    }
     if confirm_and_apply(&mut s, &plan, yes)? && then_restart {
         drop(s);
-        return restart(&path);
+        return restart(&path).map(|()| 0);
     }
-    Ok(())
+    Ok(0)
 }
 
 /// False when the user declined: the unit is not to be restarted.
@@ -457,7 +612,7 @@ fn confirm_and_apply<F: crate::jl::Flash>(s: &mut Session<F>, plan: &Plan, yes: 
     let total = plan.sectors.len();
     let line_open = std::cell::Cell::new(false);
     let result = s.apply(plan, &mut |e| {
-        if let crate::ops::Event::Write(a) = e {
+        if let (crate::ops::Event::Write(a), true) = (e, watched()) {
             let done = plan.sectors.iter().filter(|&&s| s + crate::formats::SECTOR <= a).count();
             eprint!("\r  {:3}%", 100 * done / total);
             line_open.set(true);

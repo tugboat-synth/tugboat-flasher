@@ -20,36 +20,39 @@ const H: f32 = 1024.0;
 const fn hex(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
-const BG: Color32 = hex(0x28221f);
-const BG2: Color32 = hex(0x221d1a);
-const INK: Color32 = hex(0xe9e4dc);
-const DIM: Color32 = hex(0x8d837b);
-const LAV: Color32 = hex(0xb6a2e6);
-const LAVLINE: Color32 = hex(0x5d5172);
-const MINT: Color32 = hex(0x7be8bb);
-const KEY_TOP: Color32 = hex(0x23706f);
-const KEY_BOT: Color32 = hex(0x174b4d);
-const KEYLINE: Color32 = hex(0x2f8888);
-const KEYINK: Color32 = hex(0xd6efe8);
-const LCD1: Color32 = hex(0xb8cf66);
-const LCD2: Color32 = hex(0xa1b94f);
-const LCDINK: Color32 = hex(0x1d2710);
-const NOW: Color32 = hex(0xff4a2a);
-const WARN: Color32 = hex(0xf2b44c);
+const BG2: Color32 = hex(0x000000);
+const INK: Color32 = hex(0xf4f4f6);
+const DIM: Color32 = hex(0x8e8f9b);
+const LAV: Color32 = hex(0xa9abb8);
+const LAVLINE: Color32 = hex(0x33343d);
+const MINT: Color32 = hex(0xffc618);
+const KEY_BOT: Color32 = hex(0x26272e);
+const KEYINK: Color32 = hex(0x16161a);
+const LCD1: Color32 = hex(0x000000);
+const LCD2: Color32 = hex(0x000000);
+const LCDINK: Color32 = hex(0xffc618);
+const NOW: Color32 = hex(0xffffff);
+const GOOD: Color32 = hex(0x7ddc7d);
+const KEY_OFF: Color32 = hex(0x26272e);
+const WARN: Color32 = hex(0xff9a3d);
 const BAD: Color32 = hex(0xff6a5a);
 
 fn region_color(r: Region) -> Color32 {
     match r {
-        Region::Boot => hex(0xa2405a),
-        Region::Firmware => hex(0x5ed4bf),
-        Region::Settings => hex(0xdcc395),
+        Region::Boot => hex(0xff621a),
+        Region::Firmware => hex(0xffc618),
+        Region::Settings => hex(0xc9cbd6),
         Region::Pairings => hex(0x6f97cf),
-        Region::Calibration => hex(0xf0e8d2),
-        Region::Presets => hex(0xbd6e2a),
+        Region::Calibration => hex(0xf4f4f6),
+        Region::Presets => hex(0xe0647a),
         Region::Sequences => hex(0x9e85c5),
-        Region::Sounds => hex(0xc6717a),
-        Region::Mac => hex(0x8f8b86),
-        Region::Free => hex(0x3a3532),
+        Region::Sounds => hex(0xe0647a),
+        Region::Mac => hex(0x8a8b95),
+        Region::Modules => hex(0xb98a1a),
+        Region::Wavetables => hex(0x2f7bff),
+        Region::Loops => hex(0x9e85c5),
+        Region::Updater => hex(0x3f8f8a),
+        Region::Free => hex(0x26272e),
     }
 }
 
@@ -67,6 +70,7 @@ pub struct App {
     ctl: Controller,
     dialog: Dialog,
     noise: Option<TextureHandle>,
+    logo: Option<TextureHandle>,
     /// When an inactive key was last pressed: the LCD's bottom line, which
     /// says what is needed, flashes for a moment.
     nudged: f64,
@@ -106,8 +110,8 @@ pub struct App {
     fonts: crate::fonts::Fonts,
 }
 
-/// Where donations for code signing go (the About dialog).
-const KO_FI: &str = "https://ko-fi.com/jvitkauskas";
+/// The original (the About dialog).
+const ORIGINAL: &str = "https://github.com/jvitkauskas/m-flasher";
 
 /// How long COPY says COPIED after the operation log is copied (s).
 const LOG_COPIED: f64 = 1.5;
@@ -119,12 +123,13 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let fonts = crate::fonts::Fonts::default();
         fonts.install(&cc.egui_ctx);
-        // MFLASHER_DIALOG=about opens the About dialog at start (for screenshots)
-        let dialog = if std::env::var("MFLASHER_DIALOG").as_deref() == Ok("about") { Dialog::About } else { Dialog::None };
+        // TUGFLASHER_DIALOG=about opens the About dialog at start (for screenshots)
+        let dialog = if std::env::var("TUGFLASHER_DIALOG").as_deref() == Ok("about") { Dialog::About } else { Dialog::None };
         App {
             ctl: Controller::new(cc.egui_ctx.clone()),
             dialog,
             noise: None,
+            logo: None,
             nudged: f64::NEG_INFINITY,
             log_copied: f64::NEG_INFINITY,
             review_when_planned: false,
@@ -238,7 +243,7 @@ fn accessible_readonly_text(
             let color = if line.contains("Refused") || line.contains("error") || line.contains("gone") {
                 WARN
             } else {
-                hex(0xcfeee2)
+                hex(0xd8d9e0)
             };
             job.append(
                 line,
@@ -546,24 +551,29 @@ impl eframe::App for App {
         // ---- background ----
         p.rect(screen, BG2);
         let board_rect = board.r(0.0, 0.0, W, H);
-        p.vgrad(board_rect, hex(0x2d2622), BG2);
+        p.vgrad(board_rect, hex(0x141417), BG2);
         let mut m = Mesh::with_texture(noise.id());
         m.add_rect_with_uv(board_rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(W / 160.0, H / 160.0)), Color32::WHITE);
         painter.add(Shape::mesh(m));
 
         // ---- masthead ----
         let origin = board.p(40.0, 116.0);
-        let ww = crate::wordmark::draw(&painter, origin.x, origin.y, 72.0 * s, MINT) / s;
+        let logo = self.logo.get_or_insert_with(|| logo_texture(&ctx)).clone();
+        let size = logo.resolution_vec2();
+        let ww = 88.0 * size.x / size.y;
+        let logo_rect = Rect::from_min_size(pos2(origin.x, origin.y - 92.0 * s), vec2(ww * s, 88.0 * s));
+        painter.image(logo.id(), logo_rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         p.text(38.0 + ww + 24.0, 70.0, Align2::LEFT_CENTER, "USB FIRMWARE UTILITY", "tech", 21.0, LAV, 2.4);
-        p.text(38.0 + ww + 24.0, 96.0, Align2::LEFT_CENTER, "FOR THE FM-1 AND SMK-37", "tech", 14.0, hex(0x8f80b6), 3.0);
-        p.text(1500.0, 80.0, Align2::RIGHT_CENTER, &format!("v{}", env!("CARGO_PKG_VERSION")), "tech", 14.0, LAV, 1.0);
-        let aw = p.text(1420.0, 80.0, Align2::RIGHT_CENTER, "ABOUT", "tech", 17.0, hex(0xa9d8e6), 2.0);
-        p.text(1420.0 - aw - 14.0, 80.0, Align2::RIGHT_CENTER, "|", "tech", 17.0, LAVLINE, 0.0);
-        let bw = p.text(1420.0 - aw - 34.0, 80.0, Align2::RIGHT_CENTER, "BACKUPS", "tech", 17.0, hex(0xa9d8e6), 2.0);
-        if button("about", "About M-Flasher", board.r(1420.0 - aw, 68.0, aw, 24.0), !modal).clicked() {
+        p.text(38.0 + ww + 24.0, 96.0, Align2::LEFT_CENTER, "FOR THE FM-1 AND SMK-37", "tech", 14.0, hex(0x8e8f9b), 3.0);
+        let vw = p.text(1500.0, 80.0, Align2::RIGHT_CENTER, &format!("v{}", env!("CARGO_PKG_VERSION")), "tech", 14.0, LAV, 1.0);
+        let menu = 1500.0 - vw - 26.0;
+        let aw = p.text(menu, 80.0, Align2::RIGHT_CENTER, "ABOUT", "tech", 17.0, hex(0xc9cbd6), 2.0);
+        p.text(menu - aw - 14.0, 80.0, Align2::RIGHT_CENTER, "|", "tech", 17.0, LAVLINE, 0.0);
+        let bw = p.text(menu - aw - 34.0, 80.0, Align2::RIGHT_CENTER, "BACKUPS", "tech", 17.0, hex(0xc9cbd6), 2.0);
+        if button("about", "About Tugboat Flasher", board.r(menu - aw, 68.0, aw, 24.0), !modal).clicked() {
             self.dialog = Dialog::About;
         }
-        if button("backups", "Open backups folder", board.r(1420.0 - aw - 34.0 - bw, 68.0, bw, 24.0), !modal).clicked() {
+        if button("backups", "Open backups folder", board.r(menu - aw - 34.0 - bw, 68.0, bw, 24.0), !modal).clicked() {
             self.ctl.open_backups();
         }
         p.hline(36.0, 1500.0, 128.0, LAVLINE);
@@ -572,11 +582,11 @@ impl eframe::App for App {
         // ---- LCD ----
         p.label(38.0, 148.0, "CONNECTED DEVICE", None);
         let bezel = board.r(38.0, 158.0, 853.0, 212.0);
-        p.rect(bezel, hex(0x141110));
-        p.frame(bezel, hex(0x3a322d), 1.0);
+        p.rect(bezel, hex(0x000000));
+        p.frame(bezel, hex(0x33343d), 1.0);
         let lcd = board.r(62.0, 173.0, 805.0, 182.0);
         p.vgrad(lcd, LCD1, LCD2);
-        p.frame(lcd, hex(0x77913a), 2.0);
+        p.frame(lcd, hex(0x33343d), 2.0);
         for y in (0..182).step_by(4) {
             p.hline(62.0, 867.0, 173.0 + y as f32, Color32::from_black_alpha(9));
         }
@@ -596,7 +606,7 @@ impl eframe::App for App {
         p.text(372.0, 293.0, Align2::LEFT_CENTER, &l3, "lcd", 30.0, LCDINK, 1.5);
         let line = prompt(&st);
         let alert_ink = st.plan.as_ref().is_some_and(|p| p.kind == PlanKind::Refused);
-        let mut ink = if alert_ink { hex(0x5b1206) } else { LCDINK };
+        let mut ink = if alert_ink { hex(0xff6a5a) } else { LCDINK };
         // after an inactive key: the line shakes, and flashes inverted three times
         let now = ctx.input(|i| i.time);
         let t = now - self.nudged;
@@ -625,7 +635,7 @@ impl eframe::App for App {
             None if let Some(name) = &st.midi => format!("{name} is running over USB MIDI"),
             None => {
                 let mut summary = concat!(
-                    "No device connected. If M-VAVE firmware or Felucca is running, connect it and use Download Mode. ",
+                    "No device connected. If Tugboat, M-VAVE firmware or Felucca is running, connect it and use Download Mode. ",
                     "If Felucca, SLOOP, or Snoop37 is running, hold Octave minus and Octave plus for 5 seconds. ",
                     "Then connect USB with a data cable and no hub."
                 )
@@ -657,7 +667,7 @@ impl eframe::App for App {
             Some(d) => [
                 [("MODEL", d.model.to_uppercase(), if d.certain { INK } else { WARN }), ("BOOTLOADER", d.bootloader.clone(), INK)],
                 [("FIRMWARE", d.firmware.clone(), INK), ("FLASH CHIP", format!("{} · 1 MiB", d.flash), INK)],
-                [("FIRMWARE CHECK", d.app.text().into(), if d.app == AppStatus::Ok { MINT } else { BAD }), ("CHIP KEY", d.chip_key.clone(), if d.chip_key_ok { INK } else { WARN })],
+                [("FIRMWARE CHECK", d.app.text().into(), if d.app == AppStatus::Ok { GOOD } else { BAD }), ("CHIP KEY", d.chip_key.clone(), if d.chip_key_ok { INK } else { WARN })],
             ],
             None => [
                 [("MODEL", dash.clone(), INK), ("BOOTLOADER", dash.clone(), INK)],
@@ -671,7 +681,7 @@ impl eframe::App for App {
                 let x = if j == 0 { 38.0 } else { 484.0 };
                 p.text(x + 10.0, y, Align2::LEFT_CENTER, k, "tech", 14.0, LAV, 1.6);
                 p.text_fit(x + 160.0, y, v, "plex", 15.0, 240.0, *c, 0.0);
-                p.hline(x, x + 407.0, y + 14.5, hex(0x3c3433));
+                p.hline(x, x + 407.0, y + 14.5, hex(0x222329));
             }
         }
         p.vline(465.0, 402.0, 484.0, LAVLINE);
@@ -714,13 +724,13 @@ impl eframe::App for App {
                 ControlState { enabled, exposed: !modal },
                 Some(on),
             );
-            key(&p, r, on, response.hovered() && enabled, !enabled && !on, response.has_focus());
+            let ink = key(&p, r, on, response.hovered() && enabled, !enabled && !on, response.has_focus());
             if on {
                 self.selected_operation = Some(response.id);
             }
-            draw_icon(&p, *icon, x + 22.0, 543.0, 34.0, KEYINK);
-            p.text(x + 70.0, 549.0, Align2::LEFT_CENTER, t1, "cond", 21.0, KEYINK, 1.6);
-            p.text(x + 70.0, 571.0, Align2::LEFT_CENTER, t2, "cond", 21.0, KEYINK, 1.6);
+            draw_icon(&p, *icon, x + 22.0, 543.0, 34.0, ink);
+            p.text(x + 70.0, 549.0, Align2::LEFT_CENTER, t1, "cond", 21.0, ink, 1.6);
+            p.text(x + 70.0, 571.0, Align2::LEFT_CENTER, t2, "cond", 21.0, ink, 1.6);
             led(&p, board.p(x + kw - 18.0, 542.0), on);
             if response.clicked() {
                 self.ctl.select_mode(*mode);
@@ -742,9 +752,9 @@ impl eframe::App for App {
         let file_row = |p: &Painter, label: &str, value: Option<String>, button: &str, id: &str| -> bool {
             p.text(56.0, 674.0, Align2::LEFT_CENTER, label, "tech", 14.0, LAV, 1.5);
             let field = board.r(200.0, 655.0, 514.0, 38.0);
-            p.rect(field, hex(0x1d1917));
-            p.frame(field, hex(0x5a5060), 1.0);
-            let (txt, col) = match value { Some(v) => (v, INK), None => ("no file chosen".into(), hex(0x5c534d)) };
+            p.rect(field, hex(0x16161a));
+            p.frame(field, hex(0x3d3e48), 1.0);
+            let (txt, col) = match value { Some(v) => (v, INK), None => ("no file chosen".into(), hex(0x7c7d88)) };
             p.text_fit(214.0, 674.0, &txt, "plex", 17.0, 490.0, col, 0.0);
             let br = board.r(728.0, 655.0, 146.0, 38.0);
             let choosing = picking && button == "CHOOSE FILE";
@@ -759,8 +769,8 @@ impl eframe::App for App {
                 ControlState { enabled: active, exposed: !modal },
                 None,
             );
-            key(p, br, false, response.hovered() && active, !active, response.has_focus());
-            p.text(801.0, 674.0, Align2::CENTER_CENTER, button, "cond", 18.0, KEYINK, 1.6);
+            let ink = key(p, br, false, response.hovered() && active, !active, response.has_focus());
+            p.text(801.0, 674.0, Align2::CENTER_CENTER, button, "cond", 18.0, ink, 1.6);
             response.clicked()
         };
         let auto_line = match st.recovery_name.as_deref() {
@@ -781,7 +791,7 @@ impl eframe::App for App {
             }
             (None, _) => {
                 let mut rows = vec![
-                    ("M-VAVE firmware or Felucca running", "connect it: DOWNLOAD MODE appears here"),
+                    ("Tugboat, M-VAVE, Felucca running", "connect it: DOWNLOAD MODE appears here"),
                     ("SMK-37 with m-bootloader", "hold SEQ REC while switching on"),
                     ("FM-1 with m-bootloader", "hold REC while switching on"),
                     ("Felucca, SLOOP, Snoop37 running", "hold OCT- and OCT+ for 5 s"),
@@ -850,7 +860,7 @@ impl eframe::App for App {
                         Some(sel),
                     );
                     if response.hovered() && active {
-                        p.rect(r, hex(0x312a26));
+                        p.rect(r, hex(0x1c1c21));
                     }
                     if sel || (response.hovered() && active) {
                         p.rect(board.r(50.0, y - 10.0, 2.0, 20.0), MINT);
@@ -906,8 +916,8 @@ impl eframe::App for App {
                         ControlState { enabled: active, exposed: !modal },
                         Some(selected),
                     );
-                    key(&p, r, selected, response.hovered() && active, !active, response.has_focus());
-                    p.text(x + w / 2.0, 674.0, Align2::CENTER_CENTER, t, "cond", 17.0, KEYINK, 1.4);
+                    let ink = key(&p, r, selected, response.hovered() && active, !active, response.has_focus());
+                    p.text(x + w / 2.0, 674.0, Align2::CENTER_CENTER, t, "cond", 17.0, ink, 1.4);
                     if response.clicked() {
                         self.ctl.set_boot_source(*src);
                     }
@@ -924,9 +934,9 @@ impl eframe::App for App {
                         let v = st.file(kind);
                         p.text(56.0, 727.0, Align2::LEFT_CENTER, lab, "tech", 14.0, LAV, 1.5);
                         let field = board.r(200.0, 708.0, 514.0, 38.0);
-                        p.rect(field, hex(0x1d1917));
-                        p.frame(field, hex(0x5a5060), 1.0);
-                        let (txt, col) = match v { Some(v) => (v, INK), None => ("no file chosen".into(), hex(0x5c534d)) };
+                        p.rect(field, hex(0x16161a));
+                        p.frame(field, hex(0x3d3e48), 1.0);
+                        let (txt, col) = match v { Some(v) => (v, INK), None => ("no file chosen".into(), hex(0x7c7d88)) };
                         p.text_fit(214.0, 727.0, &txt, "plex", 17.0, 490.0, col, 0.0);
                         let br = board.r(728.0, 708.0, 146.0, 38.0);
                         let (choose_label, value_label) = if picking {
@@ -938,8 +948,8 @@ impl eframe::App for App {
                         };
                         let accessible_label = format!("{choose_label}. {value_label}: {txt}");
                         let response = key_button("choosebootfile", &accessible_label, br, active);
-                        key(&p, br, false, response.hovered() && active, !active, response.has_focus());
-                        p.text(801.0, 727.0, Align2::CENTER_CENTER, if picking { "CHOOSING…" } else { "CHOOSE FILE" }, "cond", 18.0, KEYINK, 1.6);
+                        let ink = key(&p, br, false, response.hovered() && active, !active, response.has_focus());
+                        p.text(801.0, 727.0, Align2::CENTER_CENTER, if picking { "CHOOSING…" } else { "CHOOSE FILE" }, "cond", 18.0, ink, 1.6);
                         if response.clicked() {
                             self.picker_opened(ui, response.id);
                             self.ctl.choose_file(kind, rfd::FileDialog::new().set_parent(frame));
@@ -964,11 +974,11 @@ impl eframe::App for App {
             _ => "REVIEW & FLASH",
         };
         let primary = key_button("primary", label, pr, active && ready);
-        key(&p, pr, false, primary.hovered() && active && ready, !(active && ready), primary.has_focus());
+        let ink = key(&p, pr, true, primary.hovered() && active && ready, !(active && ready), primary.has_focus());
         let lw = p.measure(label, "cond", 32.0, 3.0);
         let lx = 38.0 + (853.0 - lw - 48.0) / 2.0;
-        draw_icon(&p, Icon::Bolt, lx, 812.0, 30.0, MINT);
-        p.text(lx + 48.0, 827.0, Align2::LEFT_CENTER, label, "cond", 32.0, KEYINK, 3.0);
+        draw_icon(&p, Icon::Bolt, lx, 812.0, 30.0, ink);
+        p.text(lx + 48.0, 827.0, Align2::LEFT_CENTER, label, "cond", 32.0, ink, 3.0);
         if primary.clicked() {
             if st.mode == Mode::Backup {
                 self.picker_opened(ui, primary.id);
@@ -982,16 +992,16 @@ impl eframe::App for App {
 
         // ---- transfer progress ----
         p.label(38.0, 884.0, "TRANSFER PROGRESS", Some(470.0));
-        p.frame(board.r(38.0, 900.0, 432.0, 96.0), hex(0x50465a), 1.0);
+        p.frame(board.r(38.0, 900.0, 432.0, 96.0), hex(0x33343d), 1.0);
         let sw = 408.0 / 4.0;
         for (i, name) in ["READ", "BACKUP", "WRITE", "VERIFY"].iter().enumerate() {
             let x = 50.0 + i as f32 * sw;
             let pts: Vec<Pos2> = [(0.0, 0.0), (sw - 12.0, 0.0), (sw, 16.0), (sw - 12.0, 32.0), (0.0, 32.0), (if i == 0 { 0.0 } else { 12.0 }, 16.0)]
                 .iter().map(|(dx, dy)| board.p(x + dx, 912.0 + dy)).collect();
             let (fill, ink) = match st.stage[i] {
-                Stage::Done => (hex(0x2b4d3f), MINT),
-                Stage::Active => (MINT, hex(0x102a20)),
-                Stage::Idle => (hex(0x2a2a28), hex(0xb7b0aa)),
+                Stage::Done => (hex(0x3a2e08), MINT),
+                Stage::Active => (MINT, hex(0x000000)),
+                Stage::Idle => (hex(0x1c1c21), hex(0xa9abb8)),
             };
             painter.add(Shape::convex_polygon(pts, fill, Stroke::NONE));
             let tw = p.text(x + sw / 2.0 + 3.0, 928.0, Align2::CENTER_CENTER, name, "cond", 15.0, ink, 1.6);
@@ -1001,7 +1011,7 @@ impl eframe::App for App {
             }
         }
         let bar = board.r(50.0, 958.0, 348.0, 20.0);
-        p.frame(bar, hex(0x6c6464), 1.0);
+        p.frame(bar, hex(0x4a4b56), 1.0);
         p.rect(board.r(52.0, 960.0, 344.0 * st.pct.clamp(0.0, 1.0), 16.0), MINT);
         p.text(458.0, 968.0, Align2::RIGHT_CENTER, &format!("{}%", (st.pct * 100.0) as u32), "tech", 19.0, MINT, 0.0);
         let progress_phase = st.stage.iter().zip(["Reading", "Saving backup", "Writing", "Verifying"]).rev()
@@ -1016,7 +1026,7 @@ impl eframe::App for App {
         // the whole log to the clipboard, to paste into an issue (#79)
         let copied = now - self.log_copied < LOG_COPIED;
         let (copy_text, copy_label) = if copied { ("COPIED", "Operation log copied") } else { ("COPY", "Copy operation log") };
-        let copy_ink = if copied { MINT } else if st.log.is_empty() { DIM } else { hex(0xa9d8e6) };
+        let copy_ink = if copied { MINT } else if st.log.is_empty() { DIM } else { hex(0xc9cbd6) };
         p.text(836.0, 884.0, Align2::RIGHT_CENTER, copy_text, "tech", 12.0, copy_ink, 1.5);
         // nothing to copy after CLEAR: the clipboard is left alone
         if button("copylog", copy_label, board.r(784.0, 874.0, 56.0, 20.0), !modal && !st.log.is_empty()).clicked() {
@@ -1026,11 +1036,11 @@ impl eframe::App for App {
         if copied {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(LOG_COPIED - (now - self.log_copied)));
         }
-        p.text(891.0, 884.0, Align2::RIGHT_CENTER, "CLEAR", "tech", 12.0, hex(0xa9d8e6), 1.5);
+        p.text(891.0, 884.0, Align2::RIGHT_CENTER, "CLEAR", "tech", 12.0, hex(0xc9cbd6), 1.5);
         if button("clearlog", "Clear operation log", board.r(850.0, 874.0, 42.0, 20.0), !modal).clicked() {
             self.ctl.clear_log();
         }
-        p.frame(board.r(496.0, 900.0, 395.0, 96.0), hex(0x50465a), 1.0);
+        p.frame(board.r(496.0, 900.0, 395.0, 96.0), hex(0x33343d), 1.0);
         if self.log_lines != st.log {
             self.log_lines.clone_from(&st.log);
             self.log_text = self.log_lines.join("\n");
@@ -1045,7 +1055,7 @@ impl eframe::App for App {
                 let color = if line.contains("Refused") || line.contains("error") || line.contains("gone") {
                     WARN
                 } else {
-                    hex(0xcfeee2)
+                    hex(0xd8d9e0)
                 };
                 clip.text(
                     board.p(508.0, 920.0 + i as f32 * 19.0),
@@ -1128,8 +1138,8 @@ impl App {
             let mut solid = region != Region::Free;
             if writing && mark == Some(Mark::Change) {
                 mark = None;
-                fill = hex(0x26302d);
-                outline = Some(hex(0x4f6a62));
+                fill = hex(0x1c1c21);
+                outline = Some(hex(0x5a5b66));
                 solid = true;
             }
             match mark {
@@ -1140,12 +1150,12 @@ impl App {
                     painter.rect_filled(r.expand(4.0 * s), CornerRadius::same(3), NOW.gamma_multiply(0.25));
                 }
                 Some(Mark::Written) => {
-                    fill = hex(0xb7fff0);
+                    fill = hex(0xffe89a);
                     solid = true;
                 }
                 Some(Mark::Verified) => {
-                    fill = hex(0x8ff5df);
-                    outline = Some(hex(0x2c8f78));
+                    fill = hex(0x7ddc7d);
+                    outline = Some(hex(0x3f8f45));
                     solid = true;
                 }
                 None => {}
@@ -1171,7 +1181,7 @@ impl App {
         let mut idx = 0;
         for reg in Region::LEGEND {
             let ranges = region_ranges(&st.map, reg);
-            if dev.is_some() && ranges.is_empty() {
+            if (dev.is_some() && ranges.is_empty()) || (dev.is_none() && reg.tugboat()) {
                 continue;
             }
             let x = 938.0 + (idx % 3) as f32 * 190.0;
@@ -1187,12 +1197,12 @@ impl App {
         p.hline(938.0, 1500.0, 848.0, LAVLINE);
         let n = st.marks.len();
         let marks: Vec<(Color32, Option<Color32>, String)> = if writing {
-            vec![(hex(0xb7fff0), None, "WRITTEN".into()), (NOW, None, "NOW".into()),
-                 (hex(0x26302d), Some(hex(0x4f6a62)), "PENDING".into()), (hex(0x8ff5df), Some(hex(0x2c8f78)), "VERIFIED".into())]
+            vec![(hex(0xffe89a), None, "WRITTEN".into()), (NOW, None, "NOW".into()),
+                 (hex(0x1c1c21), Some(hex(0x5a5b66)), "PENDING".into()), (hex(0x7ddc7d), Some(hex(0x3f8f45)), "VERIFIED".into())]
         } else if st.phase == Phase::Done && n > 0 {
-            vec![(hex(0x8ff5df), Some(hex(0x2c8f78)), format!("WRITTEN AND VERIFIED · {n}"))]
+            vec![(hex(0x7ddc7d), Some(hex(0x3f8f45)), format!("WRITTEN AND VERIFIED · {n}"))]
         } else if n > 0 {
-            vec![(Color32::TRANSPARENT, Some(hex(0xf4efe4)), format!("WILL CHANGE · {n}")), (hex(0x3b4a45), None, "UNTOUCHED".into())]
+            vec![(Color32::TRANSPARENT, Some(hex(0xf4efe4)), format!("WILL CHANGE · {n}")), (hex(0x3a3b44), None, "UNTOUCHED".into())]
         } else {
             vec![]
         };
@@ -1334,20 +1344,19 @@ impl App {
                     ("REVIEW", b, vec![("CANCEL", 0), ("WRITE", 2)])
                 }
                 Dialog::About => ("ABOUT", vec![
-                    (format!("M-Flasher {}: back up, restore and reinstall the firmware of the M-VAVE FM-1 and SMK-37 \
+                    (format!("Tugboat Flasher {}: back up, restore and reinstall the firmware of the M-VAVE FM-1 and SMK-37 \
                               Pro / Elite through the chip's USB download mode, and install m-bootloader.",
                              env!("CARGO_PKG_VERSION")), INK),
                     (String::new(), INK),
                     ("Bootloader and flash loader: m-bootloader (MIT). Protocol after jl-uboot-tool by \
-                      kagaimiq (MIT). Fonts: Saira, Barlow Condensed, Share Tech Mono, IBM Plex Mono, VT323 \
+                      kagaimiq (MIT). Fonts: Barlow Condensed, Share Tech Mono, IBM Plex Mono, VT323 \
                       (OFL).".into(), DIM),
                     (String::new(), INK),
                     ("Unofficial: not affiliated with M-VAVE or JieLi.".into(), DIM),
                     (String::new(), INK),
-                    ("M-Flasher is free. The macOS app is signed and notarized through Apple's developer program, \
-                      which costs money every year: donations pay for it first. The Windows app isn't signed yet, \
-                      which is why Windows asks before it first starts.".into(), INK),
-                ], vec![("KO-FI", 8), ("CLOSE", 0)]),
+("Tugboat's fork of M-Flasher by Julius Vitkauskas (MIT), who wrote nearly all of it. Problems with this one: \
+                      github.com/tugboat-synth/tugboat-flasher.".into(), INK),
+                ], vec![("M-FLASHER", 8), ("CLOSE", 0)]),
                 Dialog::Model => {
                     let mut b = vec![
                         ("The model could not be identified for certain. Writing the wrong model's firmware or".to_string(), INK),
@@ -1366,13 +1375,13 @@ impl App {
                     choices = st.other_midi.iter().take(8).cloned().collect();
                     let more = st.other_midi.len() - choices.len();
                     let mut b = vec![
-                        ("M-Flasher doesn't recognise a unit by these names. Choose the unit's port and M-Flasher sends it \
+                        ("Tugboat Flasher doesn't recognise a unit by these names. Choose the unit's port and Tugboat Flasher sends it \
                           the download-mode message, as DOWNLOAD MODE does: a firmware that knows it restarts into \
                           download mode. Other devices are expected to ignore it.".into(), INK),
                         ("Nothing is written. If no unit shows up in download mode within 20 s, use its keys instead.".into(), DIM),
                     ];
                     if more > 0 {
-                        b.push((format!("{more} more ports: `m-flasher find` lists them all."), DIM));
+                        b.push((format!("{more} more ports: `tugboat-flasher find` lists them all."), DIM));
                     }
                     ("WHICH MIDI PORT IS THE UNIT?", b, vec![("CANCEL", 0), ("SEND MESSAGE", 9)])
                 }
@@ -1395,8 +1404,8 @@ impl App {
             + if choices.is_empty() { 0.0 } else { 12.0 + choices.len() as f32 * 30.0 };
         let top = (H - h) / 2.0;
         let d = board.r(388.0, top, 760.0, h);
-        p.vgrad(d, hex(0x302925), hex(0x241f1c));
-        p.frame(d, hex(0x6d5f85), 1.0);
+        p.vgrad(d, hex(0x1c1c21), hex(0x141417));
+        p.frame(d, hex(0x4a4b56), 1.0);
         p.label(420.0, top + 32.0, title, Some(1116.0));
         let mut y = top + 64.0;
         if review {
@@ -1474,7 +1483,7 @@ impl App {
                     Some(sel),
                 );
                 if resp.hovered() {
-                    p.rect(r, hex(0x312a26));
+                    p.rect(r, hex(0x1c1c21));
                 }
                 if sel || resp.hovered() {
                     p.rect(board.r(420.0, y, 2.0, 28.0), MINT);
@@ -1519,15 +1528,15 @@ impl App {
                 // the keys would inherit the dialog's live region and be announced too
                 ui.ctx().accesskit_node_builder(resp.id, |node| node.set_live(egui::accesskit::Live::Off));
             }
-            key(p, r, primary, resp.hovered(), false, resp.has_focus());
+            let ink = key(p, r, primary, resp.hovered(), false, resp.has_focus());
             let t = if *code == 2 { format!("WRITE {} SECTORS", st.plan.as_ref().map(|p| p.count).unwrap_or(0)) } else { label.to_string() };
-            p.text(x + w / 2.0, top + h - 52.0, Align2::CENTER_CENTER, &t, "cond", 22.0, KEYINK, 1.6);
+            p.text(x + w / 2.0, top + h - 52.0, Align2::CENTER_CENTER, &t, "cond", 22.0, ink, 1.6);
             if resp.clicked() {
                 if st.alert.is_some() {
                     ctl.dismiss();
                 } else if is_link {
                     // a link: the dialog stays
-                    ctl.open_link(KO_FI);
+                    ctl.open_link(ORIGINAL);
                 } else {
                     match code {
                         2 => ctl.confirm(),
@@ -1603,7 +1612,7 @@ fn wrap(text: &str, fits: &dyn Fn(&str) -> bool) -> Vec<String> {
 const ICON: &[u8] = if cfg!(target_os = "macos") {
     include_bytes!("../assets/icon-256.png")
 } else {
-    include_bytes!("../linux/m-flasher.png")
+    include_bytes!("../linux/tugboat-flasher.png")
 };
 
 #[cfg(any(windows, test))]
@@ -1614,16 +1623,16 @@ pub fn run() -> Result<(), String> {
     return graphics::run();
 
     #[cfg(not(windows))]
-    eframe::run_native("M-Flasher", window_options(), Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    eframe::run_native("Tugboat Flasher", window_options(), Box::new(|cc| Ok(Box::new(App::new(cc)))))
         .map_err(|error| error.to_string())
 }
 
 fn window_options() -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("M-Flasher")
+            .with_title("Tugboat Flasher")
             // Linux: matches the installed launcher, for the dock's icon
-            .with_app_id("io.github.jvitkauskas.m-flasher")
+            .with_app_id("io.github.tugboat-synth.tugboat-flasher")
             .with_inner_size(vec2(1280.0, 853.0))
             .with_min_inner_size(vec2(900.0, 600.0))
             // ours (macos/icon.svg), not egui's: the Dock and taskbars show it
@@ -1740,26 +1749,17 @@ impl Painter<'_> {
 }
 
 
-fn key(p: &Painter, r: Rect, on: bool, hover: bool, disabled: bool, focused: bool) {
+/// A key: yellow when it is the one chosen (or to press), else dark. The colour for what is written on it.
+fn key(p: &Painter, r: Rect, on: bool, hover: bool, disabled: bool, focused: bool) -> Color32 {
     let s = p.b.s;
-    p.rect(Rect::from_min_max(r.left_bottom() - vec2(0.0, 1.0), r.right_bottom() + vec2(0.0, 3.0 * s)), hex(0x0d2a2b));
-    let (mut top, mut bot) = (KEY_TOP, KEY_BOT);
+    let (mut fill, mut ink) = if on { (MINT, KEYINK) } else { (KEY_OFF, INK) };
     if hover {
-        top = top.lerp_to_gamma(Color32::WHITE, 0.08);
-        bot = bot.lerp_to_gamma(Color32::WHITE, 0.08);
+        fill = fill.lerp_to_gamma(Color32::WHITE, 0.12);
     }
     if disabled {
-        top = top.lerp_to_gamma(BG, 0.55);
-        bot = bot.lerp_to_gamma(BG, 0.55);
+        (fill, ink) = (hex(0x1a1a1e), hex(0x7c7d88));
     }
-    p.vgrad(r, top, bot);
-    if on {
-        p.p.rect_stroke(r.expand(3.0 * s), CornerRadius::same(3), Stroke::new(3.0 * s, MINT.gamma_multiply(0.18)), StrokeKind::Outside);
-        p.p.rect_stroke(r, CornerRadius::same(2), Stroke::new(2.0 * s, hex(0x8ff0c8)), StrokeKind::Inside);
-    } else {
-        p.p.rect_stroke(r, CornerRadius::same(2), Stroke::new(2.0 * s, KEYLINE), StrokeKind::Inside);
-    }
-    p.p.line_segment([r.left_top() + vec2(2.0 * s, 2.0 * s), r.right_top() + vec2(-2.0 * s, 2.0 * s)], Stroke::new(s, Color32::from_white_alpha(30)));
+    p.p.rect_filled(r, corner(s, 8.0), fill);
     if focused {
         p.p.rect_stroke(
             r.expand(3.0 * s),
@@ -1768,25 +1768,30 @@ fn key(p: &Painter, r: Rect, on: bool, hover: bool, disabled: bool, focused: boo
             StrokeKind::Outside,
         );
     }
+    ink
+}
+
+fn corner(s: f32, r: f32) -> CornerRadius {
+    CornerRadius::same((r * s).round().clamp(1.0, 40.0) as u8)
 }
 
 fn led(p: &Painter, c: Pos2, on: bool) {
     let s = p.b.s;
     if on {
-        p.p.circle_filled(c, 10.0 * s, hex(0x6fe46f).gamma_multiply(0.18));
-        p.p.circle_filled(c, 6.5 * s, hex(0x2e8e33));
-        p.p.circle_filled(c, 5.0 * s, hex(0x6fe46f));
-        p.p.circle_filled(c - vec2(1.5 * s, 1.5 * s), 2.0 * s, hex(0xe8ffe9));
+        p.p.circle_filled(c, 10.0 * s, hex(0xff621a).gamma_multiply(0.18));
+        p.p.circle_filled(c, 6.5 * s, hex(0x8a2f05));
+        p.p.circle_filled(c, 5.0 * s, hex(0xff621a));
+        p.p.circle_filled(c - vec2(1.5 * s, 1.5 * s), 2.0 * s, hex(0xffd9c6));
     } else {
-        p.p.circle_filled(c, 6.5 * s, hex(0x0b1515));
-        p.p.circle_filled(c, 5.5 * s, hex(0x1e2422));
+        p.p.circle_filled(c, 6.5 * s, hex(0x0c0c0e));
+        p.p.circle_filled(c, 5.5 * s, hex(0x33343d));
     }
 }
 
 fn checkbox(ui: &egui::Ui, p: &Painter, x: f32, y: f32, text: &str, on: bool, state: ControlState) -> bool {
     let b = p.b;
     let box_r = b.r(x, y - 10.0, 20.0, 20.0);
-    p.frame(box_r, hex(0xcfc7bf), 2.0);
+    p.frame(box_r, hex(0xc9cbd6), 2.0);
     if on {
         let pts = [b.p(x + 4.0, y), b.p(x + 8.5, y + 5.0), b.p(x + 16.0, y - 6.0)];
         p.p.line(pts.to_vec(), Stroke::new(3.0 * b.s, MINT));
@@ -1805,23 +1810,23 @@ fn checkbox(ui: &egui::Ui, p: &Painter, x: f32, y: f32, text: &str, on: bool, st
 }
 
 fn hatch(p: &Painter, r: Rect, strength: f32) {
-    p.rect(r, hex(0x2b2725));
+    p.rect(r, hex(0x16161a));
     let clip = p.p.with_clip_rect(r);
     let step = 6.0 * p.b.s;
     let mut x = r.left() - r.height();
     while x < r.right() {
-        clip.line_segment([pos2(x, r.bottom()), pos2(x + r.height(), r.top())], Stroke::new(2.0 * p.b.s, hex(0x3d3835).gamma_multiply(strength.min(1.0))));
+        clip.line_segment([pos2(x, r.bottom()), pos2(x + r.height(), r.top())], Stroke::new(2.0 * p.b.s, hex(0x2c2d35).gamma_multiply(strength.min(1.0))));
         x += step;
     }
-    p.p.rect_stroke(r, CornerRadius::ZERO, Stroke::new(p.b.s, hex(0x4d4643)), StrokeKind::Inside);
+    p.p.rect_stroke(r, CornerRadius::ZERO, Stroke::new(p.b.s, hex(0x3a3b44)), StrokeKind::Inside);
 }
 
 fn lock(p: &Painter, r: Rect) {
     let c = r.center();
     let u = r.width() / 16.0;
     let body = Rect::from_center_size(c + vec2(0.0, 2.5 * u), vec2(8.0 * u, 6.0 * u));
-    p.p.rect_filled(body, CornerRadius::ZERO, hex(0x1d1917));
-    p.p.circle_stroke(c + vec2(0.0, -1.0 * u), 2.6 * u, Stroke::new(1.6 * u, hex(0x1d1917)));
+    p.p.rect_filled(body, CornerRadius::ZERO, hex(0x16161a));
+    p.p.circle_stroke(c + vec2(0.0, -1.0 * u), 2.6 * u, Stroke::new(1.6 * u, hex(0x16161a)));
 }
 
 fn lcd_icon(p: &Painter, x: f32, y: f32, synth: bool) {
@@ -1882,6 +1887,13 @@ fn draw_icon(p: &Painter, icon: Icon, x: f32, y: f32, size: f32, color: Color32)
             let _ = pts;
         }
     }
+}
+
+/// The boat and the name (assets/masthead.svg, made by assets/render.sh).
+fn logo_texture(ctx: &egui::Context) -> TextureHandle {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/masthead.png")).unwrap_or_default();
+    let image = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+    ctx.load_texture("logo", image, TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR })
 }
 
 /// A tileable grain texture for the panel.
@@ -2101,7 +2113,7 @@ mod accessibility_tests {
                 Rect::from_min_size(pos2(10.0, 10.0), vec2(120.0, 30.0)),
                 "about",
                 Role::Button,
-                "About M-Flasher",
+                "About Tugboat Flasher",
                 ControlState { enabled: true, exposed: true },
                 None,
             );
@@ -2215,7 +2227,7 @@ mod accessibility_tests {
         assert!(ordered[0].1.0 < ordered[1].1.0);
 
         assert!(should_focus_dialog(false, None, "ERROR. Device disconnected"));
-        assert!(!should_focus_dialog(true, None, "ABOUT. M-Flasher"));
+        assert!(!should_focus_dialog(true, None, "ABOUT. Tugboat Flasher"));
         assert!(!should_focus_dialog(false, Some("REVIEW. Firmware"), "REVIEW. Firmware"));
         assert!(should_focus_dialog(false, Some("ERROR. First"), "ERROR. Second"));
     }

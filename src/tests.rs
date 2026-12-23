@@ -1585,7 +1585,7 @@ fn backups_in_the_same_second_keep_both() {
     assert_eq!(std::fs::read(&a).unwrap()[0], 0xFF);
     assert_eq!(std::fs::read(&b).unwrap()[0], 0);
     assert!(a.with_extension("json").exists() && b.with_extension("json").exists());
-    // a name another M-Flasher took in the meantime is never written over
+    // a name another Tugboat Flasher took in the meantime is never written over
     let taken = std::fs::read(&a).unwrap();
     std::fs::remove_file(a.with_extension("json")).unwrap();
     let c = s.save_backup(Some(&dir)).unwrap();
@@ -2124,4 +2124,96 @@ fn a_unit_without_a_loader_is_not_asked_again() {
     // asking for another tool's loader fails every time: not taken for "none"
     let (_, c) = start(MockRom { fail_online: 4, ..Default::default() });
     assert!(matches!(c, Err(ScsiError::Failed(e)) if e.contains("0xfc0a")));
+}
+
+// ------------------------------------------------------------ Tugboat ---
+
+/// A Tugboat flash image: a firmware table, the layout's mark, shipped wavetables, and data where Tugboat keeps it.
+fn tugboat_image(version: &str, wave: u8) -> Vec<u8> {
+    let mut f = image_016_vm(format!("FM-1_{version}\0").as_bytes(), 0xBA000);
+    f.resize(FLASH_SIZE, 0xFF);
+    f[0x93000..].fill(0xFF);
+    f[0x93000..0x93008].copy_from_slice(b"TUGL\x02\0\0\0");
+    f[0xB3000..0xD3000].fill(wave);
+    f
+}
+
+#[test]
+fn tugboat_over_tugboat_writes_the_program_only() {
+    let pkg = tugboat_image("961", 7);
+    let mut unit = tugboat_image("960", 1);
+    unit[0xB4000] = 9; // a wavetable of the user's
+    unit[0xEE000..0xF8000].fill(3); // presets, settings
+    let mut s = fm1_session(unit.clone(), "tugboat-update");
+    let p = s.plan_firmware(&package("FM-1_961", &pkg[..0xD3000])).unwrap();
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    assert!(p.sectors.iter().all(|&a| (BOOT_AREA..0x93000).contains(&a)) && !p.sectors.is_empty());
+    apply(&mut s, &p).unwrap();
+    assert_eq!(s.dev.mem[BOOT_AREA..0x93000], pkg[BOOT_AREA..0x93000]);
+    assert_eq!(s.dev.mem[0x93000..], unit[0x93000..]);
+    assert_eq!(s.dev.mem[..BOOT_AREA], unit[..BOOT_AREA]);
+}
+
+#[test]
+fn tugboat_over_another_firmware_is_a_clean_install() {
+    let pkg = tugboat_image("961", 7);
+    let mut unit = fm1_016_image();
+    unit.resize(FLASH_SIZE, 0xFF);
+    unit[0xD3000..].fill(0x55);
+    let mut s = fm1_session(unit.clone(), "tugboat-clean");
+    let p = s.plan_firmware(&package("FM-1_961", &pkg[..0xD3000])).unwrap();
+    assert_eq!(p.warnings.len(), 1, "{:?}", p.warnings);
+    assert!(p.warnings[0].contains("clean install"));
+    apply(&mut s, &p).unwrap();
+    let m = &s.dev.mem;
+    assert_eq!(m[BOOT_AREA..0xD3000], pkg[BOOT_AREA..0xD3000]);
+    assert!(m[0xD3000..0xE8000].iter().chain(&m[0xEA000..0xFF000]).all(|&b| b == 0xFF));
+    // the unit's own calibration and key, and its boot area
+    assert_eq!((&m[0xE8000..0xEA000], &m[0xFF000..], &m[..BOOT_AREA]), (&unit[0xE8000..0xEA000], &unit[0xFF000..], &unit[..BOOT_AREA]));
+}
+
+#[test]
+fn another_firmware_over_tugboat_still_warns() {
+    let mut pkg = image_016_vm(b"FM-1_015\0", 0xC0000);
+    pkg.truncate(0xA9000);
+    let s = fm1_session(tugboat_image("961", 7), "tugboat-away");
+    let p = s.plan_firmware(&package("FM-1_015", &pkg)).unwrap();
+    assert!(p.warnings.iter().any(|w| w.contains("keeps its data in other places")), "{:?}", p.warnings);
+}
+
+#[test]
+fn tugboats_flash_map() {
+    let m = sector_map(&tugboat_image("961", 7), CHIP_KEY, Some(&FM1));
+    for (r, at) in [(Region::Firmware, "04-92"), (Region::Modules, "93-B2"), (Region::Wavetables, "B3-DA, EC-ED"),
+                    (Region::Loops, "DB-E7, EA-EB"), (Region::Calibration, "E8-E9, FD-FE"), (Region::Presets, "EE-F3"),
+                    (Region::Settings, "F4-F7"), (Region::Updater, "F8-FC"), (Region::Mac, "FF"), (Region::Free, "")] {
+        assert_eq!(region_ranges(&m, r), at, "{r:?}");
+    }
+}
+
+#[test]
+fn a_tugboat_of_an_unknown_layout_is_refused() {
+    let mut pkg = tugboat_image("990", 7);
+    pkg[0x93004] = 3;
+    let s = fm1_session(tugboat_image("961", 7), "tugboat-newer");
+    assert!(matches!(s.plan_firmware(&package("FM-1_990", &pkg[..0xD3000])), Err(Error::Refused(_))));
+}
+
+/// The published package, if it is there (tugboat.fwsc in FLASHER_TEST_DATA).
+#[test]
+fn tugboats_own_package() {
+    let raw = need!("tugboat.fwsc");
+    let pkg = Package::parse(&raw).unwrap();
+    assert_eq!(pkg.flash.len(), 0xD3000);
+    let mut unit = fm1_016_image();
+    unit.resize(FLASH_SIZE, 0xFF);
+    let mut s = fm1_session(unit, "tugboat-package");
+    let p = s.plan_firmware(&raw).unwrap();
+    apply(&mut s, &p).unwrap();
+    let a = Analysis::new(&s.dev.mem, None, CHIP_KEY);
+    assert_eq!(a.app_status, AppStatus::Ok);
+    assert!(a.firmware_text.to_lowercase().contains("tugboat"), "{}", a.firmware_text);
+    // again: nothing to do
+    let s = fm1_session(s.dev.mem.clone(), "tugboat-package-again");
+    assert!(s.plan_firmware(&raw).unwrap().sectors.is_empty());
 }

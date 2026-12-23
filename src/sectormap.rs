@@ -15,14 +15,25 @@ pub enum Region {
     Sequences,
     Sounds,
     Mac,
+    // Tugboat's own (tugboat_layout)
+    Modules,
+    Wavetables,
+    Loops,
+    Updater,
     Free,
 }
 
 impl Region {
-    pub const LEGEND: [Region; 10] = [
-        Region::Boot, Region::Firmware, Region::Settings, Region::Pairings, Region::Calibration,
-        Region::Presets, Region::Sequences, Region::Free, Region::Sounds, Region::Mac,
+    pub const LEGEND: [Region; 14] = [
+        Region::Boot, Region::Firmware, Region::Modules, Region::Wavetables, Region::Loops, Region::Settings,
+        Region::Pairings, Region::Calibration, Region::Presets, Region::Sequences, Region::Free, Region::Sounds,
+        Region::Updater, Region::Mac,
     ];
+
+    /// Whether only Tugboat has it.
+    pub fn tugboat(self) -> bool {
+        matches!(self, Region::Modules | Region::Wavetables | Region::Loops | Region::Updater)
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -35,6 +46,10 @@ impl Region {
             Region::Sequences => "SEQUENCES",
             Region::Sounds => "SOUNDS",
             Region::Mac => "MAC",
+            Region::Modules => "MODULES",
+            Region::Wavetables => "WAVES",
+            Region::Loops => "LOOPS",
+            Region::Updater => "UPDATER",
             Region::Free => "free",
         }
     }
@@ -50,6 +65,24 @@ fn region_of(name: &str) -> Option<Region> {
         "USR" => Region::Sounds,
         _ => return None,
     })
+}
+
+/// Tugboat's data areas from 26.1-beta4 on (tugboat-fm1, firmware/hal/fm1_flash_map.h): behind its program, which its
+/// file table does not say.
+const TUGBOAT: [(Region, usize, usize); 9] = [
+    (Region::Modules, 0x93000, 0xB3000), (Region::Wavetables, 0xB3000, 0xDB000), (Region::Loops, 0xDB000, 0xEC000),
+    (Region::Wavetables, 0xEC000, 0xEE000), (Region::Presets, 0xEE000, 0xF4000), (Region::Settings, 0xF4000, 0xF8000),
+    (Region::Updater, 0xF8000, 0xFD000), (Region::Calibration, 0xFD000, 0xFF000), (Region::Calibration, 0xE8000, 0xEA000),
+];
+/// The end of Tugboat's program, and of what its package's image holds (the shipped wavetables too).
+pub const TUGBOAT_PROGRAM_END: usize = 0x93000;
+/// What M-VAVE's firmware saved about the unit (radio calibration, Bluetooth name): Tugboat keeps a copy at 0xFD000.
+pub const TUGBOAT_UNIT: (usize, usize) = (0xE8000, 0xEA000);
+
+/// The version of Tugboat's flash layout in an image (the flash's, or a package's), from the mark behind its program.
+pub fn tugboat_layout(image: &[u8]) -> Option<u32> {
+    let mark = image.get(TUGBOAT_PROGRAM_END..TUGBOAT_PROGRAM_END + 8)?;
+    (&mark[..4] == b"TUGL").then(|| u32::from_le_bytes(mark[4..].try_into().unwrap()))
 }
 
 /// Stock layouts, for a unit whose firmware table cannot be read.
@@ -101,6 +134,11 @@ pub fn sector_map(flash: &[u8], key: u16, board: Option<&Board>) -> Vec<Region> 
     }
     if board.is_some_and(|b| b.key == SMK37.key) {
         mark(Region::Calibration, 0xC1000, 0xC2000); // factory data, whatever the firmware declares
+    }
+    if tugboat_layout(flash) == Some(2) {
+        for (r, a, e) in TUGBOAT {
+            mark(r, a, e);
+        }
     }
     mark(Region::Boot, 0, BOOT_AREA);
     mark(Region::Mac, KEY_MAC.0, KEY_MAC.1);

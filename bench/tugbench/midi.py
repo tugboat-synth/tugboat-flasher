@@ -12,7 +12,7 @@ READ = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_void_p)
 class Midi:
     def __init__(self):
         if sys.platform != "darwin":
-            raise SystemExit("a real FM-1 is reached from macOS only (tugflash/midi.py)")
+            raise SystemExit("a real FM-1 is reached from macOS only (tugbench/midi.py)")
         self.cm = C.CDLL("/System/Library/Frameworks/CoreMIDI.framework/CoreMIDI")
         self.cf = C.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
         cf, cm = self.cf, self.cm
