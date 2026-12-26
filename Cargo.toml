@@ -6,16 +6,21 @@ description = "Back up, restore and install firmware on the M-VAVE FM-1 and SMK-
 license = "MIT"
 build = "build.rs"
 
+[[bin]]
+name = "tugboat-flasher"
+path = "src/main.rs"
+required-features = ["window"]
+
 [dependencies]
 rfd = "0.18"
 sha2 = "0.11"
-skrifa = "0.50"
+skrifa = { version = "0.50", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 # Linux, macOS: OpenGL (Linux falls back to Mesa's software renderer without a
 # GPU driver)
 [target.'cfg(not(windows))'.dependencies]
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "wayland", "x11", "default_fonts"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "wayland", "x11", "default_fonts"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
@@ -27,15 +32,18 @@ libc = "0.2"
 midir = "0.11"
 
 [features]
+default = ["window"]
+# The program's own window. Without it the crate is the library alone (src/lib.rs), for a program with a window of its own
+window = ["dep:eframe", "dep:skrifa", "dep:log", "dep:wgpu"]
 # Linux: talk to the unit through libusb (as on macOS) instead of SCSI generic
 usb = ["dep:rusb"]
 
 [target.'cfg(windows)'.dependencies]
 # Try Direct3D 12 first (#57), then WARP and finally OpenGL (#71).
-log = "0.4"
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "wgpu_no_default_features", "default_fonts"] }
+log = { version = "0.4", optional = true }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "wgpu_no_default_features", "default_fonts"], optional = true }
 # Match egui-wgpu 0.38 so the DX12 feature applies to its renderer.
-wgpu = { version = "30.0.2", default-features = false, features = ["dx12", "wgsl", "std", "parking_lot"] }
+wgpu = { version = "30.0.2", default-features = false, features = ["dx12", "wgsl", "std", "parking_lot"], optional = true }
 midir = "0.11"
 windows-sys = { version = "0.101", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_Storage_IscsiDisc", "Win32_System_Com", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 

@@ -1,9 +1,10 @@
 //! The window's logic, apart from the drawing: finds the unit, connects, plans
 //! the selected operation and writes it with progress per sector, in
 //! background threads. Everything the window shows is in `Shared`, which the
-//! window copies each frame; the threads change it and ask for a repaint.
+//! window copies each frame; the threads change it and ask for a repaint (a
+//! callback: the window is this program's, or another's that uses the library).
 
-use crate::boards::{BOARDS, CHIP_KEY, flash_text};
+use crate::boards::{BOARDS, BootKind, CHIP_KEY, flash_text};
 use crate::cli::default_backup_dir;
 use crate::formats::{AppStatus, SECTOR};
 use crate::jl::{Connection, Flash};
@@ -123,6 +124,8 @@ pub struct Shared {
     /// A file dialog is open (set by `snapshot`, from the picker's claim).
     pub picking: bool,
     pub multiple: bool,
+    /// A unit in download mode that waits for `connect_found` (its path).
+    pub found: Option<String>,
     pub device: Option<DeviceView>,
     pub map: Vec<Region>,
     pub marks: HashMap<usize, Mark>,
@@ -130,6 +133,8 @@ pub struct Shared {
     pub pct: f32,
     pub cur: Option<usize>,
     pub plan: Option<PlanView>,
+    /// Counts the plans shown: which one was reviewed (`confirm_plan`).
+    pub plan_id: u64,
     pub alert: Option<(AlertKind, String)>,
     pub log: Vec<String>,
     pub backups: Vec<BackupInfo>,
@@ -208,10 +213,13 @@ pub struct Controller {
     planned: Arc<AtomicU64>,
     /// One while a file dialog is opening or open: no second picker or write.
     picking: Arc<AtomicU64>,
-    ctx: egui::Context,
+    /// Off: a unit in download mode is not connected before `connect_found` (reaching it asks for a password).
+    auto: bool,
+    /// Without `auto`: the unit the soft key was sent to is connected when it comes back.
+    wanted: Arc<AtomicBool>,
+    /// Asks the window to show `Shared` again. Called from any thread, after each change.
+    repaint: Arc<dyn Fn() + Send + Sync>,
 }
-
-use eframe::egui;
 
 /// Failed connections in a row before a unit is left alone until reconnected.
 const CONNECT_TRIES: u32 = 3;
@@ -228,8 +236,18 @@ fn picker_directory(kind: FileKind, previous: Option<PathBuf>, backup_dir: PathB
 }
 
 impl Controller {
-    pub fn new(ctx: egui::Context) -> Controller {
-        let c = Self::idle(ctx);
+    /// Connects a unit in download mode by itself, as this program's window does.
+    pub fn new(repaint: impl Fn() + Send + Sync + 'static) -> Controller {
+        Self::start(true, repaint)
+    }
+
+    /// Connects a unit in download mode only when told to (`connect_found`).
+    pub fn manual(repaint: impl Fn() + Send + Sync + 'static) -> Controller {
+        Self::start(false, repaint)
+    }
+
+    fn start(auto: bool, repaint: impl Fn() + Send + Sync + 'static) -> Controller {
+        let c = Controller { auto, ..Self::idle(repaint) };
         let open_version = c.snapshot().open_version;
         c.log(format!("Tugboat Flasher {} started · m-bootloader {open_version} bundled", env!("CARGO_PKG_VERSION")));
         c.refresh_backups();
@@ -238,7 +256,7 @@ impl Controller {
         c
     }
 
-    fn idle(ctx: egui::Context) -> Controller {
+    fn idle(repaint: impl Fn() + Send + Sync + 'static) -> Controller {
         let open_version = bundled_bootloader(BOARDS[1]).map(|(_, v)| v).unwrap_or_else(|_| "?".into());
         let backup_dir = default_backup_dir();
         Controller {
@@ -247,6 +265,7 @@ impl Controller {
                 busy: false,
                 picking: false,
                 multiple: false,
+                found: None,
                 device: None,
                 map: vec![Region::Free; 256],
                 marks: HashMap::new(),
@@ -254,6 +273,7 @@ impl Controller {
                 pct: 0.0,
                 cur: None,
                 plan: None,
+                plan_id: 0,
                 alert: None,
                 log: vec![],
                 backups: vec![],
@@ -278,7 +298,9 @@ impl Controller {
             choices: Arc::new(AtomicU64::new(0)),
             planned: Arc::new(AtomicU64::new(0)),
             picking: Arc::new(AtomicU64::new(0)),
-            ctx,
+            auto: true,
+            wanted: Arc::new(AtomicBool::new(false)),
+            repaint: Arc::new(repaint),
         }
     }
 
@@ -292,7 +314,7 @@ impl Controller {
 
     fn with<R>(&self, f: impl FnOnce(&mut Shared) -> R) -> R {
         let r = f(&mut self.shared.lock().unwrap());
-        self.ctx.request_repaint();
+        (self.repaint)();
         r
     }
 
@@ -378,13 +400,21 @@ impl Controller {
                         self.log("The unit is gone (unplugged or switched off)".into());
                         self.drop_unit();
                     }
-                    None if devs.len() == 1 && declined.as_ref() != Some(&devs[0].0) => self.connect(devs[0].0.clone()),
+                    None if devs.len() == 1 && declined.as_ref() != Some(&devs[0].0)
+                        && (self.auto || self.wanted.swap(false, Ordering::SeqCst)) => self.connect(devs[0].0.clone()),
                     _ => {}
+                }
+                if devs.is_empty() {
+                    self.wanted.store(false, Ordering::SeqCst); // it left again: another one is not meant
                 }
                 self.check_sg_driver(connected.is_none() && devs.is_empty());
                 let multiple = connected.is_none() && devs.len() > 1;
                 if self.shared.lock().unwrap().multiple != multiple {
                     self.with(|s| s.multiple = multiple);
+                }
+                let found = (!self.auto && connected.is_none() && devs.len() == 1).then(|| devs[0].0.clone());
+                if self.shared.lock().unwrap().found != found {
+                    self.with(|s| s.found = found);
                 }
                 let midi = match (&connected, devs.is_empty()) {
                     (None, true) => crate::midi::find_units().into_iter().next().map(|u| u.name),
@@ -474,6 +504,7 @@ impl Controller {
                 if chosen {
                     crate::midi::remember(&unit.name);
                 }
+                self.wanted.store(true, Ordering::SeqCst);
                 return Ok(());
             }
             // back, but not to be seen without the driver
@@ -506,6 +537,15 @@ impl Controller {
             s.recovery_name = None;
             s.suggest_boot = None;
         });
+    }
+
+    /// Connects the unit in download mode that was found: the user asked for it, so also one that was declined or
+    /// failed before.
+    pub fn connect_found(&self) {
+        let Some(path) = self.shared.lock().unwrap().found.clone() else { return };
+        *self.declined.lock().unwrap() = None;
+        *self.failures.lock().unwrap() = (String::new(), 0);
+        self.connect(path);
     }
 
     /// Connects; a unit that fails to three times in a row is left alone until
@@ -613,6 +653,7 @@ impl Controller {
             *c.plan.lock().unwrap() = None;
             c.with(|s| {
                 s.marks.clear();
+                s.plan_id += 1;
                 s.plan = Some(PlanView { kind: PlanKind::Need, title: what.into(), count: 0, ranges: String::new(),
                                          short: String::new(), notes: vec![], warnings: vec![], ready: false });
             });
@@ -625,6 +666,7 @@ impl Controller {
                 *self.plan.lock().unwrap() = None;
                 self.with(|s| {
                     s.marks.clear();
+                    s.plan_id += 1;
                     s.plan = Some(PlanView { kind: PlanKind::Backup, title: "Save a full backup".into(), count: 0,
                         ranges: "0x00000-0xFFFFF".into(), short: String::new(),
                         notes: vec!["Choose a name and folder for all 256 sectors (1 MiB). Nothing is written to the unit.".into()],
@@ -677,6 +719,7 @@ impl Controller {
                 *self.plan.lock().unwrap() = Some(plan);
                 self.with(|s| {
                     s.marks = marks;
+                    s.plan_id += 1;
                     s.plan = Some(view);
                 });
             }
@@ -686,6 +729,7 @@ impl Controller {
                 self.log(format!("Refused: {text}"));
                 self.with(|s| {
                     s.marks.clear();
+                    s.plan_id += 1;
                     s.plan = Some(PlanView { kind: PlanKind::Refused, title: text.clone(), count: 0, ranges: String::new(),
                                              short: String::new(), notes: vec![], warnings: vec![], ready: false });
                     s.alert = Some((AlertKind::Refused, text));
@@ -774,6 +818,11 @@ impl Controller {
         self.pick_file_with(kind, dialog, |d| d.pick_file());
     }
 
+    /// As `choose_file`, with a file already chosen.
+    pub fn choose_path(&self, kind: FileKind, path: PathBuf) {
+        self.pick_file_with(kind, rfd::FileDialog::new(), move |_| Some(path));
+    }
+
     fn pick_file_with(&self, kind: FileKind, dialog: rfd::FileDialog,
                       pick: impl FnOnce(rfd::FileDialog) -> Option<PathBuf> + Send + 'static) {
         let c = self.clone();
@@ -852,6 +901,11 @@ impl Controller {
         });
     }
 
+    /// As `save_backup`, to a file already chosen.
+    pub fn save_backup_to(&self, path: PathBuf) {
+        self.save_backup_with(move |_| Ok(Some(path)));
+    }
+
     fn save_backup_with(&self, pick: impl FnOnce(&Controller) -> Result<Option<PathBuf>, Error> + Send + 'static) {
         // Keep this session busy through Save As. The scanner cannot replace
         // the unit behind the dialog, and no lock is held while the user types.
@@ -889,16 +943,28 @@ impl Controller {
 
     /// Write the reviewed plan.
     pub fn confirm(&self) {
+        self.write_plan(None);
+    }
+
+    /// As `confirm`, for a window that is not drawn from the state of this moment: only if the plan is still the one
+    /// it showed (`plan_id`).
+    pub fn confirm_plan(&self, reviewed: u64) {
+        self.write_plan(Some(reviewed));
+    }
+
+    fn write_plan(&self, reviewed: Option<u64>) {
         // not a plan made before the latest choice: that one is planned first,
         // for the user to review
         // (Checked as the write is admitted: choices change with the same lock
         // held, so none slips in between, and once it runs nothing is planned.)
         let (mut stale, mut picking) = (false, false);
-        let fresh = |_: &Shared| {
+        let mut other = false;
+        let fresh = |s: &Shared| {
             // a file dialog still open may change the choice: it is closed first
             picking = self.picking.load(Ordering::SeqCst) != 0;
             stale = self.choices.load(Ordering::SeqCst) != self.planned.load(Ordering::SeqCst);
-            !picking && !stale
+            other = reviewed.is_some_and(|id| id != s.plan_id);
+            !picking && !stale && !other
         };
         self.work_if("writing", fresh, move |c| {
             let Some(plan) = c.plan.lock().unwrap().clone().filter(|p| !p.sectors.is_empty()) else { return Ok(()) };
@@ -1013,7 +1079,42 @@ impl Controller {
         } else if stale {
             self.log("The choices changed after this plan was made: planning again, nothing written".into());
             self.replan();
+        } else if other {
+            self.log("The plan is not the one that was reviewed: review it again, nothing written".into());
         }
+    }
+
+    /// Leaves download mode: the unit resets and starts its firmware. Not while a write is incomplete or without a
+    /// whole bootloader: the unit may not start again, and is still reachable now.
+    pub fn restart(&self) {
+        let admit = |s: &Shared| s.device.is_some() && matches!(s.phase, Phase::Ready | Phase::Done);
+        self.work_if("restarting", admit, |c| {
+            let path = {
+                let mut g = c.unit.lock().unwrap();
+                let u = g.as_mut().ok_or_else(|| Error::Refused("no unit connected".into()))?;
+                if u.analysis.app_status == AppStatus::Unverified {
+                    return Err(Error::Refused("a write is still incomplete: finish it or restore the recovery backup \
+                                               before restarting the unit".into()));
+                }
+                if matches!(u.analysis.bootloader, BootKind::Damaged | BootKind::Unknown) {
+                    return Err(Error::Refused("the bootloader on the unit is not whole, so it may not start again: \
+                                               install one or restore a backup before restarting the unit".into()));
+                }
+                u.dev.restart()?;
+                u.dev.path().to_string()
+            };
+            c.drop_unit();
+            c.log("Sent the restart; waiting for the unit to leave download mode".into());
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(250));
+                if !find_devices().iter().any(|(p, _)| *p == path) {
+                    c.with(|s| s.found = None);
+                    c.log("The unit left download mode".into());
+                    return Ok(());
+                }
+            }
+            Err(Error::Refused("the unit is still in download mode: switch it off and on".into()))
+        });
     }
 
     /// Log how many USB transfers were sent again (they hint at a poor cable or port).
@@ -1116,7 +1217,7 @@ fn device_view(u: &Unit) -> DeviceView {
         app: a.app_status,
         // the model is shown next to it: no need for the build's board
         bootloader: match a.bootloader {
-            crate::boards::BootKind::Open => a.bootloader_text.split(" (").next().unwrap_or_default().to_string(),
+            BootKind::Open => a.bootloader_text.split(" (").next().unwrap_or_default().to_string(),
             _ => a.bootloader_text.clone(),
         },
         flash: flash_text(u.dev.flash_id()),
@@ -1163,7 +1264,7 @@ impl Drop for PickerClaim {
     fn drop(&mut self) {
         if let Some(c) = self.0.take() {
             c.picking.fetch_sub(1, Ordering::SeqCst);
-            c.ctx.request_repaint();
+            (c.repaint)();
         }
     }
 }
@@ -1197,7 +1298,7 @@ mod picker_tests {
 
     #[test]
     fn backup_progress_distinguishes_manual_exports_from_recovery() {
-        let c = Controller::idle(egui::Context::default());
+        let c = Controller::idle(|| {});
         let mut s = c.snapshot();
         s.mode = Mode::Backup;
         s.manual_backup = Some(PathBuf::from("export.bin"));
@@ -1214,7 +1315,7 @@ mod picker_tests {
 
     #[test]
     fn cancelling_save_as_keeps_the_session_and_releases_the_picker() {
-        let c = Controller::idle(egui::Context::default());
+        let c = Controller::idle(|| {});
         c.with(|s| {
             s.mode = Mode::Backup;
             s.phase = Phase::Ready;
@@ -1247,7 +1348,7 @@ mod picker_tests {
 
     #[test]
     fn a_failed_save_dialog_releases_the_session() {
-        let c = Controller::idle(egui::Context::default());
+        let c = Controller::idle(|| {});
         c.with(|s| {
             s.mode = Mode::Backup;
             s.phase = Phase::Ready;
@@ -1281,7 +1382,7 @@ mod picker_tests {
 
     #[test]
     fn slow_picker_rejects_repeat_clicks_then_allows_retry_after_cancel() {
-        let c = Controller::idle(egui::Context::default());
+        let c = Controller::idle(|| {});
         c.with(|s| s.files.insert(file_key(FileKind::Firmware), PathBuf::from("before.fwsc")));
         let (started_tx, started_rx) = mpsc::channel();
         let (close_tx, close_rx) = mpsc::channel();
@@ -1317,7 +1418,7 @@ mod picker_tests {
 
     #[test]
     fn picker_cannot_open_during_device_work() {
-        let c = Controller::idle(egui::Context::default());
+        let c = Controller::idle(|| {});
         c.with(|s| s.busy = true);
         let (opened_tx, opened_rx) = mpsc::channel();
         c.pick_file_with(FileKind::Firmware, rfd::FileDialog::new(), move |_| {
@@ -1330,7 +1431,7 @@ mod picker_tests {
 
     #[test]
     fn a_picker_that_panics_gives_its_claim_back() {
-        let c = Controller::idle(egui::Context::default());
+        let c = Controller::idle(|| {});
         c.pick_file_with(FileKind::Firmware, rfd::FileDialog::new(), |_| panic!("file dialog failed"));
         wait_closed(&c);
         // and another can open

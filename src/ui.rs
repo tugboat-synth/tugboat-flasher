@@ -126,7 +126,10 @@ impl App {
         // TUGFLASHER_DIALOG=about opens the About dialog at start (for screenshots)
         let dialog = if std::env::var("TUGFLASHER_DIALOG").as_deref() == Ok("about") { Dialog::About } else { Dialog::None };
         App {
-            ctl: Controller::new(cc.egui_ctx.clone()),
+            ctl: Controller::new({
+                let ctx = cc.egui_ctx.clone();
+                move || ctx.request_repaint()
+            }),
             dialog,
             noise: None,
             logo: None,

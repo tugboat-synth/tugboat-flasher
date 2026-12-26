@@ -24,8 +24,12 @@ pub const SOFT_KEY: [u8; 6] = [0xF0, 0x22, 0x24, 0x35, 0x7D, 0xF7];
 /// Names under which the units appear on USB MIDI, each unit with the
 /// spellings its name may take. Nothing else is sent the soft key unless the
 /// user chooses the port.
-const NAMES: [(&str, &[&str]); 3] =
-    [("FM-1", &["FM-1", "FM1", "MiniFM"]), ("SMK-37", &["SMK-37", "SMK37"]), ("Felucca", &["Felucca"])];
+const NAMES: [(&str, &[&str]); 4] = [
+    ("FM-1", &["FM-1", "FM1", "MiniFM"]),
+    ("SMK-37", &["SMK-37", "SMK37"]),
+    ("Felucca", &["Felucca"]),
+    ("Tugboat", &["Tugboat", "Clipper", "SLOOP"]), // (its earlier names: macOS keeps the one it saw first)
+];
 
 /// Ports the user chose that then showed up in download mode (lowercase):
 /// taken for units, under their own names, until the program ends.
@@ -49,8 +53,10 @@ fn unit_of(name: &str) -> Option<String> {
         .or_else(|| CHOSEN.lock().unwrap_or_else(|e| e.into_inner()).contains(&n).then_some(n))
 }
 
+/// (Tugboat over Bluetooth, "Tugboat 1A2B", is not one: download mode is on the cable)
 fn known(name: &str) -> bool {
-    unit_of(name).is_some()
+    let id = name.strip_prefix("Tugboat ").unwrap_or_default();
+    unit_of(name).is_some() && !(id.len() == 4 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Ports that are never a unit: the systems' own synthesizers and virtual
@@ -546,7 +552,7 @@ mod tests {
         let t = " 0 [PCH            ]: HDA-Intel - HDA Intel PCH\n                      HDA Intel PCH at 0xf7f10000 irq 32\n \
                  3 [SMK37Elite     ]: USB-Audio - SMK-37 Elite\n                      M-VAVE SMK-37 Elite at usb-0000:00:14.0-2, full speed\n";
         assert_eq!(asound_cards(t), vec![(3, "SMK-37 Elite".to_string())], "USB cards only");
-        assert!(known("SMK-37 Elite") && known("FM-1") && known("Felucca Update") && !known("HDA Intel PCH"));
+        assert!(known("SMK-37 Elite") && known("FM-1") && known("Felucca Update") && known("Tugboat") && known("Clipper") && !known("Tugboat 1A2B") && !known("HDA Intel PCH"));
         assert!(known("SMK37 Pro") && known("FM1_MONITOR") && known("MIDIMON FM-1"));
         assert!(known("MiniFM") && known("MiniFM Midi"));
     }

@@ -54,6 +54,7 @@ flash loader, the m-bootloader builds and the fonts are all inside it.
 | `src/jl.rs` | the download-mode protocol and starting the loader |
 | `src/midi.rs` | the soft key: download mode over USB MIDI |
 | `src/ops.rs` | the actions and their safety rules |
+| `src/lib.rs` | all of it as a library: the Tugboat Editor app uses the controller without this window (`default-features = false`) |
 | `src/controller.rs` | the window's logic, in background threads |
 | `src/ui.rs` | the window: the panel and the flash map |
 | `src/wordmark.rs` | the striped "M-FLASHER" lettering |
@@ -73,6 +74,7 @@ same toolchain locally, run `rustup update stable`.
 ```sh
 cargo build --release          # target/release/tugboat-flasher
 cargo test --release           # FLASHER_TEST_DATA=DIR adds the tests with real flash images
+cargo build --no-default-features   # the library alone, without the window
 python3 bench/test_bench.py    # the bench's own, on the program just built and a pretend unit
 ```
 

@@ -5,36 +5,13 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod boards;
-mod cli;
-mod controller;
-mod firmware;
-mod fonts;
-mod formats;
-mod jl;
-mod midi;
-mod ops;
-mod scsi;
-mod sectormap;
-#[cfg(test)]
-mod tests;
-mod ui;
+use tugboat_flasher::{cli, helper, ui};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // macOS: the root helper the app starts to reach the unit
-    #[cfg(target_os = "macos")]
-    if args.first().map(String::as_str) == Some(scsi::macos::USB_HELPER) {
-        std::process::exit(scsi::macos::usb_helper());
-    }
-    #[cfg(target_os = "macos")]
-    if args.first().map(String::as_str) == Some(scsi::macos::session::USB_SESSION) {
-        std::process::exit(scsi::macos::session::keep(&args));
-    }
-    // Windows: the administrator helper the app starts to reach the unit
-    #[cfg(windows)]
-    if args.first().map(String::as_str) == Some(scsi::helper::SCSI_HELPER) {
-        std::process::exit(scsi::helper::scsi_helper(&args));
+    // the administrator helper the app starts to reach the unit
+    if let Some(code) = helper(&args) {
+        std::process::exit(code);
     }
     if !args.is_empty() {
         #[cfg(windows)]
